@@ -188,9 +188,7 @@ function Login() {
             >
               {isLoading ? "Signing in..." : "Sign in to EvalAI →"}
             </button>
-
           </form>
-
           <div className="my-6 flex items-center gap-3">
             <div className="h-px flex-1 bg-slate-800" />
             <span className="text-xs text-slate-500">

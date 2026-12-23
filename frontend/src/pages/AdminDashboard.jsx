@@ -322,27 +322,22 @@ function AdminDashboard() {
                   <p className="text-[10px] text-[#59718F]">
                     OCR Completed
                   </p>
-
                   <p className="text-xl font-bold text-[#142D50] mt-1">
                     {loading ? "..." : answerSheetStats.ocr_completed}
                   </p>
                 </div>
-
               </div>
 
               {/* OCR PROGRESS */}
               <div className="mb-5">
-
                 <div className="flex justify-between mb-2">
                   <span className="text-xs text-[#59718F]">
                     OCR Processing
                   </span>
-
                   <span className="text-xs font-semibold text-[#294667]">
                     {loading ? "..." : `${ocrPercentage.toFixed(1)}%`}
                   </span>
                 </div>
-
                 <div className={progressStyle}>
                   <div
                     className="h-full bg-[#315FAD] rounded-full transition-all duration-500"
