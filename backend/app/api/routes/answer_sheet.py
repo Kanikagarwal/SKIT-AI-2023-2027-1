@@ -320,12 +320,12 @@ def get_recent_activity(
     )
 
     return [
-        {
-            "id": sheet.id,
-            "file_name": sheet.file_name,
-            "ocr_status": sheet.ocr_status,
-            "evaluation_status": sheet.evaluation_status,
-            "created_at": sheet.created_at
-        }
-        for sheet in answer_sheets
-    ]
+            {
+                "id": sheet.id,
+                "file_name": sheet.file_name,
+                "ocr_status": sheet.ocr_status,
+                "evaluation_status": sheet.evaluation_status,
+                "created_at": sheet.created_at
+            }
+            for sheet in answer_sheets
+        ]
