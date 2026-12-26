@@ -1,8 +1,14 @@
+
 """
 PDF-to-image preprocessing pipeline for EvalAI.
 
-Renders each PDF page at 300 DPI, then applies the existing
+Renders each PDF page at the configured DPI, then applies the existing
 ImagePreprocessor pipeline (resize + optional deskew).
+
+Compatible with:
+- Google Colab
+- Kaggle
+- Local Windows/Linux environments
 """
 
 from pathlib import Path
@@ -19,10 +25,10 @@ from preprocessing import ImagePreprocessor
 # DEFAULT CONFIGURATION
 # ============================================================
 
-PDF_PATH = Path(
-    r"C:\Users\Lenovo\Desktop\EvalAI\ai-module\app\ocr-module\data\Social_Science.pdf"
-)
-OUTPUT_DIR = PDF_PATH.parent / "Social_Science_processed"
+MODULE_DIR = Path(__file__).resolve().parent
+
+PDF_PATH = MODULE_DIR / "data" / "Social_Science.pdf"
+OUTPUT_DIR = MODULE_DIR / "data" / "Social_Science_processed"
 
 RENDER_DPI = 300
 TARGET_WIDTH = 1200
@@ -35,12 +41,16 @@ RESUME = True
 # ============================================================
 
 def validate_paths(pdf_path: Path, output_dir: Path) -> None:
+
     if not pdf_path.exists():
         raise FileNotFoundError(f"PDF not found: {pdf_path}")
+
     if not pdf_path.is_file():
         raise ValueError(f"PDF path is not a file: {pdf_path}")
+
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError(f"Expected a PDF file: {pdf_path}")
+
     output_dir.mkdir(parents=True, exist_ok=True)
 
 
@@ -48,8 +58,14 @@ def validate_paths(pdf_path: Path, output_dir: Path) -> None:
 # RENDER ONE PDF PAGE
 # ============================================================
 
-def render_pdf_page(page, page_number: int, output_dir: Path) -> Path:
-    zoom = RENDER_DPI / 72.0
+def render_pdf_page(
+    page,
+    page_number: int,
+    output_dir: Path,
+    render_dpi: int = RENDER_DPI
+) -> Path:
+
+    zoom = render_dpi / 72.0
     matrix = fitz.Matrix(zoom, zoom)
 
     pixmap = page.get_pixmap(
@@ -59,7 +75,9 @@ def render_pdf_page(page, page_number: int, output_dir: Path) -> Path:
     )
 
     rendered_path = output_dir / f"page_{page_number:02d}_rendered.png"
+
     pixmap.save(str(rendered_path))
+
     return rendered_path
 
 
@@ -73,6 +91,7 @@ def preprocess_page(
     page_number: int,
     output_dir: Path,
 ) -> Path:
+
     processed = preprocessor.process_single_image(str(rendered_path))
 
     if processed is None:
@@ -93,12 +112,14 @@ def preprocess_page(
 # ============================================================
 
 def page_is_complete(page_number: int, output_dir: Path) -> bool:
+
     rendered_path = output_dir / f"page_{page_number:02d}_rendered.png"
     processed_path = output_dir / f"page_{page_number:02d}_preprocessed.png"
 
     return (
         rendered_path.exists()
         and processed_path.exists()
+        and rendered_path.stat().st_size > 0
         and processed_path.stat().st_size > 0
     )
 
@@ -115,6 +136,7 @@ def process_pdf(
     enable_deskew: bool = ENABLE_DESKEW,
     resume: bool = RESUME,
 ) -> dict:
+
     pdf_path = Path(pdf_path)
     output_dir = Path(output_dir)
 
@@ -122,6 +144,7 @@ def process_pdf(
 
     if render_dpi <= 0:
         raise ValueError("render_dpi must be greater than zero.")
+
     if target_width <= 0:
         raise ValueError("target_width must be greater than zero.")
 
@@ -137,6 +160,7 @@ def process_pdf(
     skipped_pages = 0
     failed_pages = []
     page_records = []
+
     total_start = time.time()
 
     print("\n========== PDF PREPROCESSING ==========")
@@ -149,24 +173,35 @@ def process_pdf(
     print("=======================================\n")
 
     try:
+
         for page_number, page in enumerate(pdf, start=1):
+
             page_start = time.time()
+
             print(f"Processing page {page_number}/{total_pages}")
 
             if resume and page_is_complete(page_number, output_dir):
+
                 print(f"Already completed: page {page_number}\n")
+
                 skipped_pages += 1
+
                 page_records.append({
                     "page_number": page_number,
                     "status": "skipped_existing",
                     "rendered_file": f"page_{page_number:02d}_rendered.png",
                     "preprocessed_file": f"page_{page_number:02d}_preprocessed.png",
                 })
+
                 continue
 
             try:
+
                 rendered_path = render_pdf_page(
-                    page, page_number, output_dir
+                    page,
+                    page_number,
+                    output_dir,
+                    render_dpi=render_dpi
                 )
 
                 processed_path = preprocess_page(
@@ -180,12 +215,14 @@ def process_pdf(
                     str(processed_path),
                     cv2.IMREAD_GRAYSCALE,
                 )
+
                 if processed_image is None:
                     raise RuntimeError(
                         f"Could not verify saved image: {processed_path}"
                     )
 
                 elapsed = time.time() - page_start
+
                 processed_pages += 1
 
                 page_records.append({
@@ -199,22 +236,28 @@ def process_pdf(
                 })
 
                 print(f"Rendered: {rendered_path.name}")
+
                 print(
                     f"Preprocessed: {processed_path.name} "
                     f"({processed_image.shape[1]} x {processed_image.shape[0]})"
                 )
+
                 print(f"Time: {elapsed:.2f}s\n")
 
             except Exception as page_error:
+
                 failed_pages.append(page_number)
+
                 page_records.append({
                     "page_number": page_number,
                     "status": "failed",
                     "error": str(page_error),
                 })
+
                 print(f"FAILED page {page_number}: {page_error}\n")
 
     finally:
+
         pdf.close()
 
     total_time = time.time() - total_start
@@ -234,10 +277,12 @@ def process_pdf(
     }
 
     summary_path = output_dir / "preprocessing_summary.json"
+
     with open(summary_path, "w", encoding="utf-8") as file:
         json.dump(summary, file, indent=2, ensure_ascii=False)
 
     print("\n========== PREPROCESSING SUMMARY ==========")
+
     print("Total pages:", total_pages)
     print("Newly processed:", processed_pages)
     print("Skipped existing:", skipped_pages)
@@ -245,6 +290,7 @@ def process_pdf(
     print("Total time:", round(total_time, 2), "seconds")
     print("Output folder:", output_dir)
     print("Summary file:", summary_path)
+
     print("===========================================\n")
 
     if failed_pages:
@@ -260,6 +306,7 @@ def process_pdf(
 # ============================================================
 
 def main() -> None:
+
     process_pdf(
         pdf_path=PDF_PATH,
         output_dir=OUTPUT_DIR,

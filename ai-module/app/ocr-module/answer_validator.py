@@ -1,14 +1,15 @@
 
 """
-answer_validator.py
-
-Validate grouped OCR answers and source-text coverage for EvalAI.
+EvalAI: Validate grouped OCR answers and source-text coverage.
 
 Input:
-    grouped_answers.json
+    data/outputs/Social_Science/grouped_answers.json
+    data/outputs/Social_Science/final_ocr_output.json
 
 Output:
-    validation_report.json
+    data/outputs/Social_Science/validation_report.json
+
+Supports dictionary-based and list-based answer formats.
 """
 
 import json
@@ -17,42 +18,162 @@ from pathlib import Path
 from collections import Counter
 
 
-INPUT_FILE = Path("grouped_answers.json")
-SOURCE_FILE = Path("final_ocr_output.json")
-OUTPUT_FILE = Path("validation_report.json")
+# ============================================================
+# 1. COMMON PATH CONFIGURATION
+# ============================================================
 
+MODULE_DIR = Path(__file__).resolve().parent
+DATA_DIR = MODULE_DIR / "data"
+
+OUTPUT_DIR = DATA_DIR / "outputs" / "Social_Science"
+
+INPUT_FILE = OUTPUT_DIR / "grouped_answers.json"
+SOURCE_FILE = OUTPUT_DIR / "final_ocr_output.json"
+OUTPUT_FILE = OUTPUT_DIR / "validation_report.json"
+
+
+# ============================================================
+# 2. JSON HELPERS
+# ============================================================
 
 def load_json(file_path):
     """Load JSON data from a file."""
+
+    file_path = Path(file_path)
+
+    if not file_path.exists():
+        raise FileNotFoundError(
+            f"File not found: {file_path}"
+        )
+
     with open(file_path, "r", encoding="utf-8") as file:
         return json.load(file)
 
 
-def normalize_text(text):
-    """Normalize whitespace for comparison without modifying original OCR text."""
-    return re.sub(r"\s+", " ", str(text or "")).strip()
+def save_json(data, file_path):
+    """Save JSON data."""
 
+    file_path = Path(file_path)
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(file_path, "w", encoding="utf-8") as file:
+        json.dump(
+            data,
+            file,
+            ensure_ascii=False,
+            indent=4
+        )
+
+    print(f"Saved: {file_path}")
+
+
+def normalize_text(text):
+    """
+    Normalize whitespace for comparison.
+
+    Original OCR text is never modified.
+    """
+
+    return re.sub(
+        r"\s+",
+        " ",
+        str(text or "")
+    ).strip()
+
+
+# ============================================================
+# 3. EXTRACT ANSWER RECORDS
+# ============================================================
 
 def get_answer_records(data):
-    """Extract answer records from common grouping JSON formats."""
+    """
+    Extract answer records from supported JSON formats.
+
+    Supports:
+
+    1. Dictionary format:
+       {
+           "answers": {
+               "07": {"question_number": "07", "text": "..."},
+               "08": {"question_number": "08", "text": "..."}
+           }
+       }
+
+    2. List format:
+       {
+           "answers": [
+               {"question_number": "07", "text": "..."}
+           ]
+       }
+
+    3. Direct list of answer records.
+    """
 
     if isinstance(data, list):
         return data
 
     if isinstance(data, dict):
-        for key in (
+
+        possible_keys = (
             "answers",
             "grouped_answers",
-            "answer_groups",
-        ):
-            if isinstance(data.get(key), list):
-                return data[key]
+            "answer_groups"
+        )
+
+        for key in possible_keys:
+
+            value = data.get(key)
+
+            # Dictionary-based grouping output.
+            if isinstance(value, dict):
+
+                records = []
+
+                for answer_key, answer_value in value.items():
+
+                    if isinstance(answer_value, dict):
+
+                        record = dict(answer_value)
+
+                        # Use dictionary key if number is absent.
+                        if not any(
+                            record.get(number_key) is not None
+                            for number_key in (
+                                "answer_number",
+                                "question_number",
+                                "question_no",
+                                "answer_no",
+                                "number"
+                            )
+                        ):
+                            record["question_number"] = str(
+                                answer_key
+                            )
+
+                        records.append(record)
+
+                    else:
+
+                        records.append({
+                            "question_number": str(answer_key),
+                            "text": str(answer_value or "")
+                        })
+
+                return records
+
+            # List-based grouping output.
+            if isinstance(value, list):
+                return value
 
     raise ValueError(
         "Invalid grouped JSON format. "
-        "Expected a list of answer records."
+        "Expected answers as a dictionary or list."
     )
 
+
+# ============================================================
+# 4. ANSWER FIELD HELPERS
+# ============================================================
 
 def get_answer_number(record):
     """Extract answer/question number."""
@@ -62,10 +183,11 @@ def get_answer_number(record):
         "question_number",
         "question_no",
         "answer_no",
-        "number",
+        "number"
     ]
 
     for key in keys:
+
         if key in record and record[key] is not None:
             return str(record[key]).strip()
 
@@ -73,31 +195,40 @@ def get_answer_number(record):
 
 
 def get_answer_text(record):
-    """Extract answer text."""
+    """Extract answer text from a record."""
 
     keys = [
         "text",
         "answer",
         "answer_text",
         "content",
-        "grouped_text",
+        "grouped_text"
     ]
 
     for key in keys:
+
         value = record.get(key)
 
         if isinstance(value, str):
             return value
 
         if isinstance(value, list):
+
             parts = []
 
             for item in value:
+
                 if isinstance(item, str):
                     parts.append(item)
 
                 elif isinstance(item, dict):
-                    for text_key in ("text", "content", "line"):
+
+                    for text_key in (
+                        "text",
+                        "content",
+                        "line"
+                    ):
+
                         if isinstance(item.get(text_key), str):
                             parts.append(item[text_key])
                             break
@@ -107,19 +238,33 @@ def get_answer_text(record):
     return ""
 
 
+# ============================================================
+# 5. EXTRACT SOURCE OCR TEXT
+# ============================================================
+
 def extract_source_text(source_data):
     """Extract OCR text from page-wise OCR JSON."""
 
     if isinstance(source_data, list):
+
         records = source_data
 
     elif isinstance(source_data, dict):
-        records = source_data.get(
-            "pages",
-            source_data.get("ocr_results", [])
-        )
 
-        if not isinstance(records, list):
+        records = None
+
+        for key in (
+            "pages",
+            "results",
+            "ocr_results",
+            "ocr_output"
+        ):
+
+            if isinstance(source_data.get(key), list):
+                records = source_data[key]
+                break
+
+        if records is None:
             records = [source_data]
 
     else:
@@ -128,60 +273,109 @@ def extract_source_text(source_data):
     source_text = []
 
     for record in records:
+
         if isinstance(record, dict):
+
             text = record.get("text")
 
             if isinstance(text, str):
                 source_text.append(text)
 
+            elif isinstance(text, list):
+                source_text.extend(
+                    str(item) for item in text
+                )
+
     return "\n".join(source_text)
 
 
+# ============================================================
+# 6. EXTRACT ALL GROUPED TEXT
+# ============================================================
+
 def extract_grouped_text(data, answer_records):
-    """Collect grouped answers and unassigned text."""
+    """
+    Collect answer text and other classified/unclassified text.
+
+    Includes:
+    - Answers
+    - Unassigned passages
+    - Objective blocks
+    - Metadata
+    - Section boundaries
+
+    This helps check whether source OCR characters are
+    represented somewhere in the grouping output.
+    """
 
     grouped_text = []
 
+    # Answer records.
     for record in answer_records:
-        grouped_text.append(get_answer_text(record))
 
-    if isinstance(data, dict):
-        extra_keys = [
-            "unassigned_passages",
-            "unassigned",
-            "metadata",
-            "section_boundaries",
-            "other_text",
-        ]
+        if isinstance(record, dict):
+            grouped_text.append(
+                get_answer_text(record)
+            )
 
-        for key in extra_keys:
-            value = data.get(key)
+    if not isinstance(data, dict):
+        return "\n".join(grouped_text)
 
-            if isinstance(value, str):
-                grouped_text.append(value)
+    extra_keys = [
+        "unassigned_passages",
+        "unassigned",
+        "metadata",
+        "metadata_lines",
+        "section_boundaries",
+        "objective_blocks",
+        "other_text"
+    ]
 
-            elif isinstance(value, list):
-                for item in value:
-                    if isinstance(item, str):
-                        grouped_text.append(item)
+    for key in extra_keys:
 
-                    elif isinstance(item, dict):
-                        text = get_answer_text(item)
+        value = data.get(key)
 
-                        if not text:
-                            text = item.get(
-                                "text",
-                                item.get("content", item.get("passage", ""))
+        if isinstance(value, str):
+
+            grouped_text.append(value)
+
+        elif isinstance(value, list):
+
+            for item in value:
+
+                if isinstance(item, str):
+
+                    grouped_text.append(item)
+
+                elif isinstance(item, dict):
+
+                    text = get_answer_text(item)
+
+                    if not text:
+
+                        text = item.get(
+                            "text",
+                            item.get(
+                                "content",
+                                item.get("passage", "")
                             )
+                        )
 
-                        if isinstance(text, str):
-                            grouped_text.append(text)
+                    if isinstance(text, str):
+                        grouped_text.append(text)
 
     return "\n".join(grouped_text)
 
 
-def validate_grouped_answers(grouped_data, source_data=None):
-    """Validate grouped answer records."""
+# ============================================================
+# 7. VALIDATE GROUPED ANSWERS
+# ============================================================
+
+def validate_grouped_answers(
+    grouped_data,
+    source_data=None
+):
+    """Validate grouped answer records and source coverage."""
 
     answer_records = get_answer_records(grouped_data)
 
@@ -196,16 +390,21 @@ def validate_grouped_answers(grouped_data, source_data=None):
     total_answers = 0
     non_empty_answers = 0
 
-    # ---------------------------------------
-    # 1. Validate answer records
-    # ---------------------------------------
+    # --------------------------------------------------------
+    # 7.1 Validate answer records
+    # --------------------------------------------------------
 
-    for index, record in enumerate(answer_records, start=1):
+    for index, record in enumerate(
+        answer_records,
+        start=1
+    ):
 
         if not isinstance(record, dict):
+
             errors.append(
                 f"Record #{index} is not a JSON object."
             )
+
             continue
 
         total_answers += 1
@@ -214,6 +413,7 @@ def validate_grouped_answers(grouped_data, source_data=None):
         answer_text = get_answer_text(record)
 
         if not answer_number:
+
             missing_numbers.append(index)
 
             warnings.append(
@@ -221,12 +421,15 @@ def validate_grouped_answers(grouped_data, source_data=None):
             )
 
         else:
+
             answer_numbers[answer_number] += 1
 
         if normalize_text(answer_text):
+
             non_empty_answers += 1
 
         else:
+
             empty_answers.append(
                 answer_number or f"Record #{index}"
             )
@@ -235,9 +438,9 @@ def validate_grouped_answers(grouped_data, source_data=None):
                 f"Answer {answer_number or index} has empty text."
             )
 
-    # ---------------------------------------
-    # 2. Detect duplicate answer numbers
-    # ---------------------------------------
+    # --------------------------------------------------------
+    # 7.2 Detect duplicate answer numbers
+    # --------------------------------------------------------
 
     duplicate_numbers = [
         number
@@ -246,20 +449,22 @@ def validate_grouped_answers(grouped_data, source_data=None):
     ]
 
     if duplicate_numbers:
+
         errors.append(
             "Duplicate answer numbers found: "
             + ", ".join(duplicate_numbers)
         )
 
-    # ---------------------------------------
-    # 3. Check source text coverage
-    # ---------------------------------------
+    # --------------------------------------------------------
+    # 7.3 Source text coverage
+    # --------------------------------------------------------
 
     coverage_report = {
         "checked": False,
         "coverage_percent": None,
         "source_characters": 0,
         "grouped_characters": 0,
+        "missing_source_text_preview": None,
         "note": "Source OCR JSON was not provided."
     }
 
@@ -294,9 +499,12 @@ def validate_grouped_answers(grouped_data, source_data=None):
             ) * 100
 
         else:
+
             coverage_percent = 100.0
 
-        missing_characters = source_counter - grouped_counter
+        missing_characters = (
+            source_counter - grouped_counter
+        )
 
         missing_preview = "".join(
             missing_characters.elements()
@@ -305,7 +513,8 @@ def validate_grouped_answers(grouped_data, source_data=None):
         coverage_report = {
             "checked": True,
             "coverage_percent": round(
-                coverage_percent, 2
+                coverage_percent,
+                2
             ),
             "source_characters": len(source_text),
             "grouped_characters": len(grouped_text),
@@ -314,7 +523,8 @@ def validate_grouped_answers(grouped_data, source_data=None):
             ),
             "note": (
                 "Character-frequency coverage estimate. "
-                "It does not verify exact line ordering."
+                "It does not verify exact line ordering, "
+                "line ownership, or OCR correctness."
             )
         }
 
@@ -322,14 +532,16 @@ def validate_grouped_answers(grouped_data, source_data=None):
 
             warnings.append(
                 "Source text coverage is below 100%. "
-                "Check unassigned passages and grouped answers."
+                "Check unassigned passages, metadata, "
+                "objective blocks, and grouped answers."
             )
 
-    # ---------------------------------------
-    # 4. Generate validation report
-    # ---------------------------------------
+    # --------------------------------------------------------
+    # 7.4 Generate validation report
+    # --------------------------------------------------------
 
     report = {
+
         "valid": len(errors) == 0,
 
         "summary": {
@@ -337,7 +549,7 @@ def validate_grouped_answers(grouped_data, source_data=None):
             "non_empty_answers": non_empty_answers,
             "empty_answers": len(empty_answers),
             "missing_answer_numbers": len(missing_numbers),
-            "duplicate_answer_numbers": duplicate_numbers,
+            "duplicate_answer_numbers": duplicate_numbers
         },
 
         "empty_answer_list": empty_answers,
@@ -348,54 +560,71 @@ def validate_grouped_answers(grouped_data, source_data=None):
 
         "warnings": warnings,
 
-        "coverage": coverage_report,
+        "coverage": coverage_report
     }
 
     return report
 
 
+# ============================================================
+# 8. MAIN
+# ============================================================
+
 def main():
 
-    print("Loading grouped answers...")
+    print("=" * 55)
+    print("EVALAI ANSWER VALIDATION")
+    print("=" * 55)
 
+    print("\nGrouped input:", INPUT_FILE)
+    print("Source OCR input:", SOURCE_FILE)
+    print("Validation output:", OUTPUT_FILE)
+
+    # Check grouped answers.
     if not INPUT_FILE.exists():
+
         raise FileNotFoundError(
             f"{INPUT_FILE} not found. "
             "Run question_answer_grouping.py first."
         )
 
+    print("\nLoading grouped answers...")
+
     grouped_data = load_json(INPUT_FILE)
 
+    # Load original OCR output if available.
     source_data = None
 
     if SOURCE_FILE.exists():
+
         print("Loading original OCR output...")
+
         source_data = load_json(SOURCE_FILE)
 
-    print("Validating grouped answers...")
+    else:
+
+        print(
+            "WARNING: Source OCR file not found. "
+            "Coverage validation will be skipped."
+        )
+
+    # Validate.
+    print("\nValidating grouped answers...")
 
     report = validate_grouped_answers(
         grouped_data,
         source_data
     )
 
-    # Save validation report
-    with open(
-        OUTPUT_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
+    # Save validation report.
+    save_json(
+        report,
+        OUTPUT_FILE
+    )
 
-        json.dump(
-            report,
-            file,
-            ensure_ascii=False,
-            indent=4
-        )
-
-    # ---------------------------------------
+    # --------------------------------------------------------
     # Display summary
-    # ---------------------------------------
+    # --------------------------------------------------------
 
     print("\n========== VALIDATION SUMMARY ==========")
 
@@ -428,17 +657,14 @@ def main():
 
         print(
             "Estimated text coverage:",
-            str(report["coverage"]["coverage_percent"]) + "%"
+            str(
+                report["coverage"]["coverage_percent"]
+            ) + "%"
         )
 
     print(
-        "Validation status:",
+        "\nValidation status:",
         "VALID" if report["valid"] else "INVALID"
-    )
-
-    print(
-        "\nValidation report saved to:",
-        OUTPUT_FILE
     )
 
     if report["errors"]:
@@ -454,6 +680,11 @@ def main():
 
         for warning in report["warnings"]:
             print("-", warning)
+
+    print(
+        "\nValidation report saved to:",
+        OUTPUT_FILE
+    )
 
 
 if __name__ == "__main__":
