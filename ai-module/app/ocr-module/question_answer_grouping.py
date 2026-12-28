@@ -5,36 +5,18 @@ EvalAI: Regex-based grouping of OCR text by answer headings.
 Preserves OCR text verbatim.
 Performs structural grouping only.
 No OCR correction, AI classification, or grading.
+Supports any student's answer-sheet OCR output.
 """
 
+import argparse
 import json
 import re
 from pathlib import Path
 
 
 # ============================================================
-# 1. COMMON PATH CONFIGURATION
+# 1. REGEX PATTERNS
 # ============================================================
-
-MODULE_DIR = Path(__file__).resolve().parent
-DATA_DIR = MODULE_DIR / "data"
-
-OUTPUT_DIR = DATA_DIR / "outputs" / "Social_Science"
-
-INPUT_PATH = OUTPUT_DIR / "final_ocr_output.json"
-GROUPED_OUTPUT_PATH = OUTPUT_DIR / "grouped_answers.json"
-
-
-# ============================================================
-# 2. REGEX PATTERNS
-# ============================================================
-
-# Handles:
-# Answer no.-07
-# Answers no.-12
-# A n s w e r n o.-08
-# A n s t w e r n o.-07 (OCR error)
-# Answer no. -13
 
 ANSWER_RE = re.compile(
     r"^\s*[\$#*\s]*A\s*n\s*s\s*t?\s*w\s*e\s*r\s*s?\s*"
@@ -55,11 +37,6 @@ METADATA_RE = re.compile(
     re.IGNORECASE
 )
 
-# Detects objective/MCQ answer lines, e.g.:
-# (i) (b) Third class
-# (ii) (d) Lots of people
-# v) (a) Marie Curie
-
 OBJECTIVE_RE = re.compile(
     r"^\s*\(?\s*(?:i{1,3}|iv|v|vi|vii|viii|ix|x|\d+)"
     r"\s*\)?\s*[).:-]?\s*"
@@ -69,7 +46,7 @@ OBJECTIVE_RE = re.compile(
 
 
 # ============================================================
-# 3. TEXT HELPERS
+# 2. TEXT HELPERS
 # ============================================================
 
 def clean_for_match(line):
@@ -90,7 +67,7 @@ def answer_number(line):
 
 
 # ============================================================
-# 4. LOAD OCR JSON
+# 3. LOAD OCR JSON
 # ============================================================
 
 def load_pages(path):
@@ -98,17 +75,24 @@ def load_pages(path):
 
     path = Path(path)
 
-    if not path.exists():
+    if not path.is_file():
         raise FileNotFoundError(
             f"OCR input file not found: {path}"
         )
 
-    data = json.loads(
-        path.read_text(encoding="utf-8")
-    )
+    try:
+        data = json.loads(
+            path.read_text(encoding="utf-8")
+        )
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"Invalid OCR JSON file: {path}"
+        ) from error
 
     if isinstance(data, dict):
+
         for key in ("pages", "results", "ocr_output"):
+
             if isinstance(data.get(key), list):
                 data = data[key]
                 break
@@ -117,6 +101,18 @@ def load_pages(path):
         raise ValueError(
             "Expected OCR JSON as a list of page records."
         )
+
+    for index, page in enumerate(data, start=1):
+
+        if not isinstance(page, dict):
+            raise ValueError(
+                f"Invalid page record at index {index - 1}."
+            )
+
+        if "text" not in page:
+            raise ValueError(
+                f"Page record {index} is missing the text field."
+            )
 
     return data
 
@@ -136,7 +132,7 @@ def page_text(page):
 
 
 # ============================================================
-# 5. GROUP ANSWERS
+# 4. GROUP ANSWERS
 # ============================================================
 
 def group_answers(pages):
@@ -163,6 +159,7 @@ def group_answers(pages):
         key = current_number
 
         if key not in answers:
+
             answers[key] = {
                 "question_number": key,
                 "text": "",
@@ -191,7 +188,10 @@ def group_answers(pages):
         current_number = None
         current_lines = []
 
-    # Process pages in input order.
+    # --------------------------------------------------------
+    # PROCESS PAGES IN INPUT ORDER
+    # --------------------------------------------------------
+
     for idx, page in enumerate(pages, 1):
 
         page_num = page.get("page_number", idx)
@@ -207,7 +207,7 @@ def group_answers(pages):
 
             total_lines += 1
 
-            # Preserve original OCR text in every record.
+            # Preserve original OCR text.
             rec = {
                 "page_number": page_num,
                 "page_name": page_name,
@@ -217,10 +217,14 @@ def group_answers(pages):
 
             norm = clean_for_match(raw)
 
-            # A new answer heading starts a new answer.
+            # ------------------------------------------------
+            # ANSWER HEADING
+            # ------------------------------------------------
+
             num = answer_number(raw)
 
             if num:
+
                 flush()
 
                 current_number = num
@@ -232,8 +236,12 @@ def group_answers(pages):
 
                 continue
 
-            # Section boundary.
+            # ------------------------------------------------
+            # SECTION BOUNDARY
+            # ------------------------------------------------
+
             if SECTION_RE.match(norm):
+
                 flush()
 
                 boundaries.append({
@@ -243,8 +251,12 @@ def group_answers(pages):
 
                 continue
 
-            # Metadata.
+            # ------------------------------------------------
+            # METADATA
+            # ------------------------------------------------
+
             if METADATA_RE.match(norm):
+
                 metadata.append({
                     **rec,
                     "line_type": "metadata"
@@ -252,7 +264,10 @@ def group_answers(pages):
 
                 continue
 
-            # Objective block.
+            # ------------------------------------------------
+            # OBJECTIVE BLOCK
+            # ------------------------------------------------
+
             # Do not interrupt an already active theory answer.
             if current_number is None and OBJECTIVE_RE.match(norm):
 
@@ -263,7 +278,10 @@ def group_answers(pages):
 
                 continue
 
-            # Continuation of the active answer.
+            # ------------------------------------------------
+            # ANSWER CONTINUATION
+            # ------------------------------------------------
+
             if current_number is not None:
 
                 current_lines.append({
@@ -273,7 +291,10 @@ def group_answers(pages):
 
                 continue
 
-            # Everything else remains unclassified.
+            # ------------------------------------------------
+            # UNASSIGNED TEXT
+            # ------------------------------------------------
+
             if raw.strip():
 
                 unassigned.append({
@@ -281,11 +302,11 @@ def group_answers(pages):
                     "line_type": "unclassified"
                 })
 
-    # Save the final answer.
+    # Save the final active answer.
     flush()
 
     # ========================================================
-    # 6. GROUP UNASSIGNED LINES INTO PASSAGES
+    # 5. GROUP UNASSIGNED LINES INTO PASSAGES
     # ========================================================
 
     passages = []
@@ -324,7 +345,7 @@ def group_answers(pages):
         })
 
     # ========================================================
-    # 7. SUMMARY
+    # 6. SUMMARY
     # ========================================================
 
     summary = {
@@ -352,39 +373,23 @@ def group_answers(pages):
 
 
 # ============================================================
-# 8. MAIN
+# 7. SAVE GROUPED OUTPUT
 # ============================================================
 
-def main():
+def save_grouped_answers(result, output_path):
 
-    print("=" * 55)
-    print("EVALAI QUESTION-ANSWER GROUPING")
-    print("=" * 55)
+    output_path = Path(output_path)
 
-    print("Input:", INPUT_PATH)
-    print("Output:", GROUPED_OUTPUT_PATH)
-
-    if not INPUT_PATH.exists():
-        raise FileNotFoundError(
-            f"Missing OCR input file: {INPUT_PATH}\n"
-            "Run ocr_pipeline.py first."
-        )
-
-    # Load page-wise OCR output.
-    pages = load_pages(INPUT_PATH)
-
-    print(f"\nPages loaded: {len(pages)}")
-
-    # Group answers using regex.
-    result = group_answers(pages)
-
-    # Save grouped output in the common output directory.
-    OUTPUT_DIR.mkdir(
+    output_path.parent.mkdir(
         parents=True,
         exist_ok=True
     )
 
-    GROUPED_OUTPUT_PATH.write_text(
+    temporary_path = output_path.with_suffix(
+        output_path.suffix + ".tmp"
+    )
+
+    temporary_path.write_text(
         json.dumps(
             result,
             ensure_ascii=False,
@@ -393,7 +398,72 @@ def main():
         encoding="utf-8"
     )
 
-    # Print summary.
+    temporary_path.replace(output_path)
+
+    return output_path
+
+
+# ============================================================
+# 8. MAIN PIPELINE FUNCTION
+# ============================================================
+
+def run_grouping(
+    input_path,
+    output_path=None
+):
+    """
+    Group OCR output for one student's answer sheet.
+
+    Parameters
+    ----------
+    input_path : str or Path
+        Path to final_ocr_output.json.
+
+    output_path : str or Path, optional
+        Destination for grouped_answers.json.
+        Defaults to the input file's parent directory.
+
+    Returns
+    -------
+    dict
+        Grouped answer data and summary.
+    """
+
+    input_path = Path(input_path)
+
+    if output_path is None:
+
+        output_path = (
+            input_path.parent / "grouped_answers.json"
+        )
+
+    output_path = Path(output_path)
+
+    print("=" * 55)
+    print("EVALAI QUESTION-ANSWER GROUPING")
+    print("=" * 55)
+
+    print("Input:", input_path)
+    print("Output:", output_path)
+
+    # Load page-wise OCR output.
+    pages = load_pages(input_path)
+
+    print(f"\nPages loaded: {len(pages)}")
+
+    # Group answers using regex.
+    result = group_answers(pages)
+
+    # Save grouped JSON.
+    save_grouped_answers(
+        result,
+        output_path
+    )
+
+    # --------------------------------------------------------
+    # PRINT SUMMARY
+    # --------------------------------------------------------
+
     print("\n========== GROUPING SUMMARY ==========")
 
     print(
@@ -432,13 +502,48 @@ def main():
         print("\nPages:", passage["pages"])
 
         for item in passage["lines"]:
+
             print(
                 f"Page {item['page_number']}, "
                 f"Line {item['line_number']}: "
                 f"{item['text']}"
             )
 
-    print("\nSaved:", GROUPED_OUTPUT_PATH)
+    print("\nSaved:", output_path)
+
+    return result
+
+
+# ============================================================
+# 9. STANDALONE COLAB / COMMAND-LINE EXECUTION
+# ============================================================
+
+def main():
+
+    parser = argparse.ArgumentParser(
+        description=(
+            "Group OCR text into answers using regex."
+        )
+    )
+
+    parser.add_argument(
+        "--input",
+        required=True,
+        help="Path to final_ocr_output.json"
+    )
+
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Path to save grouped_answers.json"
+    )
+
+    args = parser.parse_args()
+
+    run_grouping(
+        input_path=args.input,
+        output_path=args.output
+    )
 
 
 if __name__ == "__main__":

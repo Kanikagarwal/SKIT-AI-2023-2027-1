@@ -1,5 +1,6 @@
 
-"""EvalAI OCR pipeline.
+"""
+Generic EvalAI OCR pipeline.
 
 Workflow:
 1. Run full-page OCR on every preprocessed page.
@@ -7,9 +8,12 @@ Workflow:
 3. Run DBNet fallback only on those empty pages.
 4. Run OCR on DBNet crops.
 5. Build final page-wise OCR output without duplicating full-page text.
+
+Compatible with Colab, Kaggle and local environments.
 """
 
 from pathlib import Path
+import argparse
 import json
 import re
 import time
@@ -17,7 +21,6 @@ import time
 import paddle
 from paddleocr import PaddleOCRVL
 
-# IMPORTANT: dbnet.py does not exist in this repository.
 from dbnet_all import run_dbnet_fallback
 
 
@@ -26,10 +29,7 @@ from dbnet_all import run_dbnet_fallback
 # ============================================================
 
 MODULE_DIR = Path(__file__).resolve().parent
-DATA_DIR = MODULE_DIR / "data"
-
-INPUT_DIR = DATA_DIR / "Social_Science_processed"
-OUTPUT_DIR = DATA_DIR / "outputs" / "Social_Science"
+DEFAULT_OUTPUT_ROOT = MODULE_DIR / "data" / "outputs"
 
 
 # ============================================================
@@ -37,7 +37,6 @@ OUTPUT_DIR = DATA_DIR / "outputs" / "Social_Science"
 # ============================================================
 
 def make_json_serializable(value):
-    """Convert common Python/Paddle values into JSON-safe values."""
 
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
@@ -70,7 +69,6 @@ def make_json_serializable(value):
 
 
 def get_value(obj, key, default=None):
-    """Read a field from either a dictionary or an object."""
 
     if isinstance(obj, dict):
         return obj.get(key, default)
@@ -79,7 +77,6 @@ def get_value(obj, key, default=None):
 
 
 def extract_text_from_item(item):
-    """Extract text from a PaddleOCR result item."""
 
     if item is None:
         return ""
@@ -88,6 +85,7 @@ def extract_text_from_item(item):
         return item.strip()
 
     if isinstance(item, dict):
+
         for key in ("text", "content", "rec_text"):
             value = item.get(key)
 
@@ -97,6 +95,7 @@ def extract_text_from_item(item):
         return ""
 
     for key in ("text", "content", "rec_text"):
+
         value = getattr(item, key, None)
 
         if isinstance(value, str) and value.strip():
@@ -119,9 +118,9 @@ def extract_ocr_text(result):
     )
 
     for result_item in result_items:
+
         item_parts = []
 
-        # First preference: parsing results
         parsing_results = get_value(
             result_item,
             "parsing_res_list",
@@ -129,14 +128,16 @@ def extract_ocr_text(result):
         )
 
         if parsing_results:
+
             for item in parsing_results:
+
                 text = extract_text_from_item(item)
 
                 if text:
                     item_parts.append(text)
 
-        # Second preference: Markdown text
         if not item_parts:
+
             markdown_texts = get_value(
                 result_item,
                 "markdown_texts",
@@ -147,14 +148,16 @@ def extract_ocr_text(result):
                 markdown_texts = [markdown_texts]
 
             if isinstance(markdown_texts, (list, tuple)):
+
                 for item in markdown_texts:
+
                     text = extract_text_from_item(item)
 
                     if text:
                         item_parts.append(text)
 
-        # Third preference: direct text field
         if not item_parts:
+
             direct_text = get_value(
                 result_item,
                 "text",
@@ -170,12 +173,12 @@ def extract_ocr_text(result):
 
 
 def save_json(data, output_path):
-    """Save data as formatted JSON."""
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     with open(output_path, "w", encoding="utf-8") as file:
+
         json.dump(
             make_json_serializable(data),
             file,
@@ -191,7 +194,6 @@ def save_json(data, output_path):
 # ============================================================
 
 def get_page_number(path):
-    """Extract page number from a filename."""
 
     match = re.search(
         r"page[_-]?(\d+)",
@@ -230,11 +232,29 @@ def get_page_images(input_dir):
         and "preprocessed" in path.stem.lower()
     ]
 
-    images.sort(key=lambda path: get_page_number(path))
+    images.sort(
+        key=lambda path: (
+            get_page_number(path),
+            path.name
+        )
+    )
 
     if not images:
         raise FileNotFoundError(
             f"No preprocessed page images found in: {input_dir}"
+        )
+
+    page_numbers = [get_page_number(path) for path in images]
+
+    if any(number <= 0 for number in page_numbers):
+        raise ValueError(
+            "One or more preprocessed image filenames "
+            "do not contain a valid page number."
+        )
+
+    if len(page_numbers) != len(set(page_numbers)):
+        raise ValueError(
+            "Duplicate page numbers found in preprocessed images."
         )
 
     return images
@@ -245,10 +265,11 @@ def get_page_images(input_dir):
 # ============================================================
 
 def initialize_ocr_engine(device="gpu"):
-    """Initialize PaddleOCR-VL once."""
 
     if device.startswith("gpu"):
+
         if not paddle.is_compiled_with_cuda():
+
             raise RuntimeError(
                 "GPU was requested, but Paddle is not compiled with CUDA. "
                 "Use device='cpu' or install a compatible Paddle GPU build."
@@ -266,13 +287,10 @@ def initialize_ocr_engine(device="gpu"):
 
 
 def run_vl_on_image(ocr_engine, image_path):
-    """Run PaddleOCR-VL on one image."""
 
-    result = ocr_engine.predict(
+    return ocr_engine.predict(
         input=str(image_path)
     )
-
-    return result
 
 
 # ============================================================
@@ -284,7 +302,6 @@ def run_full_page_ocr(
     output_dir,
     ocr_engine
 ):
-    """Run OCR on every preprocessed page."""
 
     input_dir = Path(input_dir)
     output_dir = Path(output_dir)
@@ -300,6 +317,7 @@ def run_full_page_ocr(
     print(f"Pages found: {len(page_images)}")
 
     for index, image_path in enumerate(page_images, start=1):
+
         page_number = get_page_number(image_path)
 
         print(
@@ -310,6 +328,7 @@ def run_full_page_ocr(
         start_time = time.time()
 
         try:
+
             raw_result = run_vl_on_image(
                 ocr_engine,
                 image_path
@@ -344,6 +363,7 @@ def run_full_page_ocr(
             print(f"Characters: {len(recognized_text)}")
 
         except Exception as error:
+
             raise RuntimeError(
                 f"Full-page OCR failed on page {page_number}: {error}"
             ) from error
@@ -358,7 +378,9 @@ def run_full_page_ocr(
         "w",
         encoding="utf-8"
     ) as file:
+
         for record in page_results:
+
             file.write(
                 json.dumps(
                     make_json_serializable(record),
@@ -383,7 +405,6 @@ def run_full_page_ocr(
 # ============================================================
 
 def find_dbnet_crop_directory(output_dir, page_number):
-    """Locate the DBNet crop directory for a page."""
 
     output_dir = Path(output_dir)
 
@@ -395,23 +416,27 @@ def find_dbnet_crop_directory(output_dir, page_number):
     ]
 
     for name in expected_names:
+
         candidate = output_dir / name
 
         if candidate.is_dir():
+
             image_files = list(candidate.glob("*.png"))
 
             if image_files:
                 return candidate
 
-    # Search nested directories if the expected folder is not found.
     for candidate in output_dir.rglob("*"):
+
         if not candidate.is_dir():
             continue
 
         if (
-            f"page_{page_number:02d}" in candidate.name
+            candidate.name in expected_names
+            or f"page_{page_number:02d}" in candidate.name
             or f"page_{page_number}" in candidate.name
         ):
+
             image_files = list(candidate.glob("*.png"))
 
             if image_files:
@@ -431,10 +456,11 @@ def run_dbnet_crop_ocr(
     save_visualizations=False,
     resume=True
 ):
-    """Run DBNet fallback and OCR its detected text crops."""
 
     if not empty_pages:
+
         print("\nNo empty pages. DBNet fallback is not required.")
+
         return {}
 
     input_dir = Path(input_dir)
@@ -464,12 +490,14 @@ def run_dbnet_crop_ocr(
     fallback_results = {}
 
     for page_number in empty_pages:
+
         crop_dir = find_dbnet_crop_directory(
             output_dir,
             page_number
         )
 
         if crop_dir is None:
+
             print(
                 f"WARNING: No DBNet crop directory found "
                 f"for page {page_number}"
@@ -503,12 +531,14 @@ def run_dbnet_crop_ocr(
             crop_images,
             start=1
         ):
+
             print(
                 f"  Crop {crop_index}/{len(crop_images)}: "
                 f"{crop_path.name}"
             )
 
             try:
+
                 raw_result = run_vl_on_image(
                     ocr_engine,
                     crop_path
@@ -520,6 +550,7 @@ def run_dbnet_crop_ocr(
                     crop_texts.append(crop_text)
 
             except Exception as error:
+
                 raise RuntimeError(
                     f"DBNet crop OCR failed for {crop_path}: {error}"
                 ) from error
@@ -538,9 +569,7 @@ def run_dbnet_crop_ocr(
             "crop_count": len(crop_images)
         }
 
-        print(
-            f"Fallback characters: {len(combined_text)}"
-        )
+        print(f"Fallback characters: {len(combined_text)}")
 
     save_json(
         fallback_results,
@@ -561,11 +590,6 @@ def build_final_output(
     fallback_results,
     output_dir
 ):
-    """Build final page-wise OCR output.
-
-    Full-page OCR is preferred whenever it contains text.
-    DBNet text is used only when full-page OCR is empty.
-    """
 
     final_results = []
 
@@ -575,11 +599,13 @@ def build_final_output(
     }
 
     for page in full_page_results:
+
         page_number = int(page["page_number"])
 
         full_text = page.get("text", "")
 
         if full_text and full_text.strip():
+
             final_record = {
                 "page_number": page_number,
                 "page_name": page["page_name"],
@@ -589,9 +615,11 @@ def build_final_output(
             }
 
         else:
+
             fallback = fallback_results.get(page_number)
 
             if fallback and fallback.get("text", "").strip():
+
                 final_record = {
                     "page_number": page_number,
                     "page_name": page["page_name"],
@@ -601,6 +629,7 @@ def build_final_output(
                 }
 
             else:
+
                 final_record = {
                     "page_number": page_number,
                     "page_name": page["page_name"],
@@ -629,7 +658,7 @@ def build_final_output(
 
 def run_ocr_pipeline(
     input_dir,
-    output_dir,
+    output_dir=None,
     device="gpu",
     batch_size=2,
     crop_padding=3,
@@ -637,20 +666,30 @@ def run_ocr_pipeline(
     resume=True,
     ocr_engine=None
 ):
-    """Run the complete OCR pipeline."""
+    """Run OCR for any student's preprocessed answer sheet."""
 
-    input_dir = Path(input_dir)
-    output_dir = Path(output_dir)
-
-    output_dir.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    input_dir = Path(input_dir).expanduser().resolve()
 
     if not input_dir.exists():
         raise FileNotFoundError(
             f"Input directory does not exist: {input_dir}"
         )
+
+    if not input_dir.is_dir():
+        raise ValueError(
+            f"Input path is not a directory: {input_dir}"
+        )
+
+    # Default: preprocessed folder is inside the student's output folder.
+    if output_dir is None:
+        output_dir = input_dir.parent
+    else:
+        output_dir = Path(output_dir).expanduser().resolve()
+
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=True
+    )
 
     start_time = time.time()
 
@@ -666,14 +705,14 @@ def run_ocr_pipeline(
     if ocr_engine is None:
         ocr_engine = initialize_ocr_engine(device)
 
-    # Step 1: Full-page OCR
+    # Step 1: Full-page OCR.
     full_page_results, empty_pages = run_full_page_ocr(
         input_dir=input_dir,
         output_dir=output_dir,
         ocr_engine=ocr_engine
     )
 
-    # Step 2: DBNet fallback for completely empty pages only.
+    # Step 2: DBNet fallback for empty pages only.
     fallback_results = run_dbnet_crop_ocr(
         empty_pages=empty_pages,
         input_dir=input_dir,
@@ -755,29 +794,74 @@ def run_ocr_pipeline(
 
 
 # ============================================================
-# SCRIPT ENTRY POINT
+# COMMAND-LINE INTERFACE
 # ============================================================
 
-if __name__ == "__main__":
+def main():
 
-    print("Checking OCR pipeline paths...")
+    parser = argparse.ArgumentParser(
+        description="Run EvalAI OCR on a student's preprocessed PDF pages."
+    )
 
-    print(f"Module directory: {MODULE_DIR}")
-    print(f"Input directory: {INPUT_DIR}")
-    print(f"Output directory: {OUTPUT_DIR}")
+    parser.add_argument(
+        "--input-dir",
+        required=True,
+        help="Directory containing preprocessed page images."
+    )
 
-    if not INPUT_DIR.exists():
-        raise FileNotFoundError(
-            f"Preprocessed pages not found: {INPUT_DIR}\n"
-            "Run image_preprocessor.py first."
-        )
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Student-specific output directory. Defaults to parent of input-dir."
+    )
+
+    parser.add_argument(
+        "--device",
+        default="gpu",
+        choices=["gpu", "cpu"],
+        help="OCR device (default: gpu)."
+    )
+
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=2
+    )
+
+    parser.add_argument(
+        "--crop-padding",
+        type=int,
+        default=3
+    )
+
+    parser.add_argument(
+        "--save-visualizations",
+        action="store_true"
+    )
+
+    parser.add_argument(
+        "--no-resume",
+        action="store_true"
+    )
+
+    args = parser.parse_args()
+
+    if args.batch_size <= 0:
+        parser.error("--batch-size must be greater than zero.")
+
+    if args.crop_padding < 0:
+        parser.error("--crop-padding cannot be negative.")
 
     run_ocr_pipeline(
-        input_dir=INPUT_DIR,
-        output_dir=OUTPUT_DIR,
-        device="gpu",
-        batch_size=2,
-        crop_padding=3,
-        save_visualizations=False,
-        resume=True
+        input_dir=args.input_dir,
+        output_dir=args.output_dir,
+        device=args.device,
+        batch_size=args.batch_size,
+        crop_padding=args.crop_padding,
+        save_visualizations=args.save_visualizations,
+        resume=not args.no_resume
     )
+
+
+if __name__ == "__main__":
+    main()

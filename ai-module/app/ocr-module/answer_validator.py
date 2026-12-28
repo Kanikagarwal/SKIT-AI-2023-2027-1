@@ -2,16 +2,20 @@
 """
 EvalAI: Validate grouped OCR answers and source-text coverage.
 
+Generic validation for any student's answer sheet.
+
 Input:
-    data/outputs/Social_Science/grouped_answers.json
-    data/outputs/Social_Science/final_ocr_output.json
+    grouped_answers.json
+    final_ocr_output.json
 
 Output:
-    data/outputs/Social_Science/validation_report.json
+    validation_report.json
 
 Supports dictionary-based and list-based answer formats.
+Does not modify OCR text.
 """
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -19,21 +23,7 @@ from collections import Counter
 
 
 # ============================================================
-# 1. COMMON PATH CONFIGURATION
-# ============================================================
-
-MODULE_DIR = Path(__file__).resolve().parent
-DATA_DIR = MODULE_DIR / "data"
-
-OUTPUT_DIR = DATA_DIR / "outputs" / "Social_Science"
-
-INPUT_FILE = OUTPUT_DIR / "grouped_answers.json"
-SOURCE_FILE = OUTPUT_DIR / "final_ocr_output.json"
-OUTPUT_FILE = OUTPUT_DIR / "validation_report.json"
-
-
-# ============================================================
-# 2. JSON HELPERS
+# 1. JSON HELPERS
 # ============================================================
 
 def load_json(file_path):
@@ -41,28 +31,49 @@ def load_json(file_path):
 
     file_path = Path(file_path)
 
-    if not file_path.exists():
+    if not file_path.is_file():
         raise FileNotFoundError(
             f"File not found: {file_path}"
         )
 
-    with open(file_path, "r", encoding="utf-8") as file:
-        return json.load(file)
+    try:
+        with open(file_path, "r", encoding="utf-8") as file:
+            return json.load(file)
+
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"Invalid JSON file: {file_path}"
+        ) from error
 
 
 def save_json(data, file_path):
-    """Save JSON data."""
+    """Save JSON data safely."""
 
     file_path = Path(file_path)
-    file_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(file_path, "w", encoding="utf-8") as file:
+    file_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    temporary_path = file_path.with_suffix(
+        file_path.suffix + ".tmp"
+    )
+
+    with open(
+        temporary_path,
+        "w",
+        encoding="utf-8"
+    ) as file:
+
         json.dump(
             data,
             file,
             ensure_ascii=False,
             indent=4
         )
+
+    temporary_path.replace(file_path)
 
     print(f"Saved: {file_path}")
 
@@ -82,7 +93,7 @@ def normalize_text(text):
 
 
 # ============================================================
-# 3. EXTRACT ANSWER RECORDS
+# 2. EXTRACT ANSWER RECORDS
 # ============================================================
 
 def get_answer_records(data):
@@ -94,8 +105,7 @@ def get_answer_records(data):
     1. Dictionary format:
        {
            "answers": {
-               "07": {"question_number": "07", "text": "..."},
-               "08": {"question_number": "08", "text": "..."}
+               "07": {"question_number": "07", "text": "..."}
            }
        }
 
@@ -146,6 +156,7 @@ def get_answer_records(data):
                                 "number"
                             )
                         ):
+
                             record["question_number"] = str(
                                 answer_key
                             )
@@ -172,7 +183,7 @@ def get_answer_records(data):
 
 
 # ============================================================
-# 4. ANSWER FIELD HELPERS
+# 3. ANSWER FIELD HELPERS
 # ============================================================
 
 def get_answer_number(record):
@@ -239,7 +250,7 @@ def get_answer_text(record):
 
 
 # ============================================================
-# 5. EXTRACT SOURCE OCR TEXT
+# 4. EXTRACT SOURCE OCR TEXT
 # ============================================================
 
 def extract_source_text(source_data):
@@ -274,23 +285,25 @@ def extract_source_text(source_data):
 
     for record in records:
 
-        if isinstance(record, dict):
+        if not isinstance(record, dict):
+            continue
 
-            text = record.get("text")
+        text = record.get("text")
 
-            if isinstance(text, str):
-                source_text.append(text)
+        if isinstance(text, str):
+            source_text.append(text)
 
-            elif isinstance(text, list):
-                source_text.extend(
-                    str(item) for item in text
-                )
+        elif isinstance(text, list):
+
+            source_text.extend(
+                str(item) for item in text
+            )
 
     return "\n".join(source_text)
 
 
 # ============================================================
-# 6. EXTRACT ALL GROUPED TEXT
+# 5. EXTRACT ALL GROUPED TEXT
 # ============================================================
 
 def extract_grouped_text(data, answer_records):
@@ -303,9 +316,6 @@ def extract_grouped_text(data, answer_records):
     - Objective blocks
     - Metadata
     - Section boundaries
-
-    This helps check whether source OCR characters are
-    represented somewhere in the grouping output.
     """
 
     grouped_text = []
@@ -314,6 +324,7 @@ def extract_grouped_text(data, answer_records):
     for record in answer_records:
 
         if isinstance(record, dict):
+
             grouped_text.append(
                 get_answer_text(record)
             )
@@ -364,11 +375,23 @@ def extract_grouped_text(data, answer_records):
                     if isinstance(text, str):
                         grouped_text.append(text)
 
+                    # Handle passage records containing lines.
+                    elif isinstance(item.get("lines"), list):
+
+                        for line in item["lines"]:
+
+                            if isinstance(line, dict):
+
+                                line_text = line.get("text")
+
+                                if isinstance(line_text, str):
+                                    grouped_text.append(line_text)
+
     return "\n".join(grouped_text)
 
 
 # ============================================================
-# 7. VALIDATE GROUPED ANSWERS
+# 6. VALIDATE GROUPED ANSWERS
 # ============================================================
 
 def validate_grouped_answers(
@@ -391,7 +414,7 @@ def validate_grouped_answers(
     non_empty_answers = 0
 
     # --------------------------------------------------------
-    # 7.1 Validate answer records
+    # 6.1 VALIDATE ANSWER RECORDS
     # --------------------------------------------------------
 
     for index, record in enumerate(
@@ -439,7 +462,7 @@ def validate_grouped_answers(
             )
 
     # --------------------------------------------------------
-    # 7.2 Detect duplicate answer numbers
+    # 6.2 DETECT DUPLICATE ANSWER NUMBERS
     # --------------------------------------------------------
 
     duplicate_numbers = [
@@ -456,7 +479,7 @@ def validate_grouped_answers(
         )
 
     # --------------------------------------------------------
-    # 7.3 Source text coverage
+    # 6.3 SOURCE TEXT COVERAGE
     # --------------------------------------------------------
 
     coverage_report = {
@@ -502,6 +525,11 @@ def validate_grouped_answers(
 
             coverage_percent = 100.0
 
+            warnings.append(
+                "Source OCR text is empty. "
+                "Coverage cannot meaningfully verify grouping."
+            )
+
         missing_characters = (
             source_counter - grouped_counter
         )
@@ -537,7 +565,7 @@ def validate_grouped_answers(
             )
 
     # --------------------------------------------------------
-    # 7.4 Generate validation report
+    # 6.4 GENERATE VALIDATION REPORT
     # --------------------------------------------------------
 
     report = {
@@ -567,48 +595,94 @@ def validate_grouped_answers(
 
 
 # ============================================================
-# 8. MAIN
+# 7. MAIN PIPELINE FUNCTION
 # ============================================================
 
-def main():
+def run_validation(
+    grouped_file,
+    source_file=None,
+    output_file=None
+):
+    """
+    Validate one student's grouped OCR output.
+
+    Parameters
+    ----------
+    grouped_file : str or Path
+        Path to grouped_answers.json.
+
+    source_file : str or Path, optional
+        Path to final_ocr_output.json.
+
+    output_file : str or Path, optional
+        Path to validation_report.json.
+        Defaults to the grouped file's parent directory.
+
+    Returns
+    -------
+    dict
+        Validation report.
+    """
+
+    grouped_file = Path(grouped_file)
+
+    if output_file is None:
+
+        output_file = (
+            grouped_file.parent / "validation_report.json"
+        )
+
+    output_file = Path(output_file)
 
     print("=" * 55)
     print("EVALAI ANSWER VALIDATION")
     print("=" * 55)
 
-    print("\nGrouped input:", INPUT_FILE)
-    print("Source OCR input:", SOURCE_FILE)
-    print("Validation output:", OUTPUT_FILE)
+    print("\nGrouped input:", grouped_file)
+    print("Source OCR input:", source_file)
+    print("Validation output:", output_file)
 
-    # Check grouped answers.
-    if not INPUT_FILE.exists():
-
-        raise FileNotFoundError(
-            f"{INPUT_FILE} not found. "
-            "Run question_answer_grouping.py first."
-        )
+    # --------------------------------------------------------
+    # LOAD GROUPED ANSWERS
+    # --------------------------------------------------------
 
     print("\nLoading grouped answers...")
 
-    grouped_data = load_json(INPUT_FILE)
+    grouped_data = load_json(grouped_file)
 
-    # Load original OCR output if available.
+    # --------------------------------------------------------
+    # LOAD SOURCE OCR DATA IF AVAILABLE
+    # --------------------------------------------------------
+
     source_data = None
 
-    if SOURCE_FILE.exists():
+    if source_file is not None:
 
-        print("Loading original OCR output...")
+        source_file = Path(source_file)
 
-        source_data = load_json(SOURCE_FILE)
+        if source_file.is_file():
+
+            print("Loading original OCR output...")
+
+            source_data = load_json(source_file)
+
+        else:
+
+            raise FileNotFoundError(
+                f"Source OCR file not found: {source_file}"
+            )
 
     else:
 
         print(
-            "WARNING: Source OCR file not found. "
+            "WARNING: Source OCR file was not provided. "
             "Coverage validation will be skipped."
         )
 
-    # Validate.
+    # --------------------------------------------------------
+    # VALIDATE
+    # --------------------------------------------------------
+
     print("\nValidating grouped answers...")
 
     report = validate_grouped_answers(
@@ -616,14 +690,17 @@ def main():
         source_data
     )
 
-    # Save validation report.
+    # --------------------------------------------------------
+    # SAVE REPORT
+    # --------------------------------------------------------
+
     save_json(
         report,
-        OUTPUT_FILE
+        output_file
     )
 
     # --------------------------------------------------------
-    # Display summary
+    # DISPLAY SUMMARY
     # --------------------------------------------------------
 
     print("\n========== VALIDATION SUMMARY ==========")
@@ -657,9 +734,7 @@ def main():
 
         print(
             "Estimated text coverage:",
-            str(
-                report["coverage"]["coverage_percent"]
-            ) + "%"
+            str(report["coverage"]["coverage_percent"]) + "%"
         )
 
     print(
@@ -683,7 +758,48 @@ def main():
 
     print(
         "\nValidation report saved to:",
-        OUTPUT_FILE
+        output_file
+    )
+
+    return report
+
+
+# ============================================================
+# 8. STANDALONE COLAB / COMMAND-LINE EXECUTION
+# ============================================================
+
+def main():
+
+    parser = argparse.ArgumentParser(
+        description=(
+            "Validate grouped OCR answers and source-text coverage."
+        )
+    )
+
+    parser.add_argument(
+        "--grouped",
+        required=True,
+        help="Path to grouped_answers.json"
+    )
+
+    parser.add_argument(
+        "--source",
+        default=None,
+        help="Path to final_ocr_output.json"
+    )
+
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Path to save validation_report.json"
+    )
+
+    args = parser.parse_args()
+
+    run_validation(
+        grouped_file=args.grouped,
+        source_file=args.source,
+        output_file=args.output
     )
 
 

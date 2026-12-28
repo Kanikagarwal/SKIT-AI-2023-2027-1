@@ -1,9 +1,9 @@
 
 """
-PDF-to-image preprocessing pipeline for EvalAI.
+Generic PDF-to-image preprocessing pipeline for EvalAI.
 
-Renders each PDF page at the configured DPI, then applies the existing
-ImagePreprocessor pipeline (resize + optional deskew).
+Accepts any student's answer-sheet PDF.
+Renders each page and applies resize + optional deskew.
 
 Compatible with:
 - Google Colab
@@ -12,11 +12,12 @@ Compatible with:
 """
 
 from pathlib import Path
+import argparse
 import json
 import time
 
 import cv2
-import fitz  # PyMuPDF
+import fitz
 
 from preprocessing import ImagePreprocessor
 
@@ -27,8 +28,7 @@ from preprocessing import ImagePreprocessor
 
 MODULE_DIR = Path(__file__).resolve().parent
 
-PDF_PATH = MODULE_DIR / "data" / "Social_Science.pdf"
-OUTPUT_DIR = MODULE_DIR / "data" / "Social_Science_processed"
+DEFAULT_OUTPUT_ROOT = MODULE_DIR / "data" / "outputs"
 
 RENDER_DPI = 300
 TARGET_WIDTH = 1200
@@ -62,7 +62,7 @@ def render_pdf_page(
     page,
     page_number: int,
     output_dir: Path,
-    render_dpi: int = RENDER_DPI
+    render_dpi: int = RENDER_DPI,
 ) -> Path:
 
     zoom = render_dpi / 72.0
@@ -129,16 +129,23 @@ def page_is_complete(page_number: int, output_dir: Path) -> bool:
 # ============================================================
 
 def process_pdf(
-    pdf_path: Path,
-    output_dir: Path,
+    pdf_path,
+    output_dir=None,
     render_dpi: int = RENDER_DPI,
     target_width: int = TARGET_WIDTH,
     enable_deskew: bool = ENABLE_DESKEW,
     resume: bool = RESUME,
 ) -> dict:
 
-    pdf_path = Path(pdf_path)
-    output_dir = Path(output_dir)
+    pdf_path = Path(pdf_path).expanduser().resolve()
+
+    # Each PDF gets its own output folder.
+    if output_dir is None:
+        output_dir = (
+            DEFAULT_OUTPUT_ROOT / pdf_path.stem / "preprocessed"
+        )
+    else:
+        output_dir = Path(output_dir).expanduser().resolve()
 
     validate_paths(pdf_path, output_dir)
 
@@ -153,9 +160,25 @@ def process_pdf(
         enable_deskew=enable_deskew,
     )
 
-    pdf = fitz.open(str(pdf_path))
+    try:
+        pdf = fitz.open(str(pdf_path))
+    except Exception as error:
+        raise RuntimeError(
+            f"Could not open PDF: {pdf_path}. Error: {error}"
+        ) from error
+
+    if pdf.is_encrypted:
+        pdf.close()
+        raise ValueError(
+            f"Encrypted PDF is not supported without a password: {pdf_path}"
+        )
 
     total_pages = len(pdf)
+
+    if total_pages == 0:
+        pdf.close()
+        raise ValueError(f"PDF contains no pages: {pdf_path}")
+
     processed_pages = 0
     skipped_pages = 0
     failed_pages = []
@@ -201,7 +224,7 @@ def process_pdf(
                     page,
                     page_number,
                     output_dir,
-                    render_dpi=render_dpi
+                    render_dpi=render_dpi,
                 )
 
                 processed_path = preprocess_page(
@@ -257,13 +280,13 @@ def process_pdf(
                 print(f"FAILED page {page_number}: {page_error}\n")
 
     finally:
-
         pdf.close()
 
     total_time = time.time() - total_start
 
     summary = {
         "pdf_file": pdf_path.name,
+        "pdf_path": str(pdf_path),
         "total_pages": total_pages,
         "processed_pages": processed_pages,
         "skipped_pages": skipped_pages,
@@ -282,7 +305,6 @@ def process_pdf(
         json.dump(summary, file, indent=2, ensure_ascii=False)
 
     print("\n========== PREPROCESSING SUMMARY ==========")
-
     print("Total pages:", total_pages)
     print("Newly processed:", processed_pages)
     print("Skipped existing:", skipped_pages)
@@ -290,7 +312,6 @@ def process_pdf(
     print("Total time:", round(total_time, 2), "seconds")
     print("Output folder:", output_dir)
     print("Summary file:", summary_path)
-
     print("===========================================\n")
 
     if failed_pages:
@@ -302,18 +323,62 @@ def process_pdf(
 
 
 # ============================================================
-# STANDALONE EXECUTION
+# COMMAND-LINE INTERFACE
 # ============================================================
 
 def main() -> None:
 
+    parser = argparse.ArgumentParser(
+        description="Preprocess any student's answer-sheet PDF for EvalAI."
+    )
+
+    parser.add_argument(
+        "--input",
+        required=True,
+        help="Path to the student's input PDF.",
+    )
+
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Optional output directory. Defaults to data/outputs/<PDF-name>/preprocessed.",
+    )
+
+    parser.add_argument(
+        "--dpi",
+        type=int,
+        default=RENDER_DPI,
+        help="PDF rendering DPI (default: 300).",
+    )
+
+    parser.add_argument(
+        "--target-width",
+        type=int,
+        default=TARGET_WIDTH,
+        help="Target image width (default: 1200).",
+    )
+
+    parser.add_argument(
+        "--no-deskew",
+        action="store_true",
+        help="Disable image deskewing.",
+    )
+
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="Reprocess all pages instead of skipping existing images.",
+    )
+
+    args = parser.parse_args()
+
     process_pdf(
-        pdf_path=PDF_PATH,
-        output_dir=OUTPUT_DIR,
-        render_dpi=RENDER_DPI,
-        target_width=TARGET_WIDTH,
-        enable_deskew=ENABLE_DESKEW,
-        resume=RESUME,
+        pdf_path=args.input,
+        output_dir=args.output,
+        render_dpi=args.dpi,
+        target_width=args.target_width,
+        enable_deskew=not args.no_deskew,
+        resume=not args.no_resume,
     )
 
 
