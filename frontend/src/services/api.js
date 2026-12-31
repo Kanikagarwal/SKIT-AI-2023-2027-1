@@ -79,3 +79,9 @@ export const getRecentTeacherEvaluations = async () => {
     "Failed to fetch recent teacher evaluations"
   );
 };
+export const getTeacherAnswerSheets = async () => {
+  return fetchAPI(
+    "/api/teacher/dashboard/answer-sheets",
+    "Failed to fetch teacher answer sheets"
+  );
+};
