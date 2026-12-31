@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes.auth import router as auth_router
+from app.api.routes.teacher_dashboard import router as teacher_dashboard_router
 from app.core.database import Base, engine
 from app.api.routes.users import router as users_router
 from fastapi.middleware.cors import CORSMiddleware
