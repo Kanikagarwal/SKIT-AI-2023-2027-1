@@ -145,3 +145,47 @@ def get_recent_teacher_evaluations(
         })
 
     return recent_evaluations
+
+
+# 4. Answer sheets assigned to the logged-in teacher
+@router.get("/answer-sheets")
+def get_teacher_answer_sheets(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.TEACHER))
+):
+    results = (
+        db.query(
+            AnswerSheet.id,
+            AnswerSheet.file_name,
+            AnswerSheet.ocr_status,
+            AnswerSheet.evaluation_status,
+            AnswerSheet.created_at,
+            Exam.id.label("exam_id"),
+            Exam.title.label("exam_title"),
+            Exam.subject,
+            User.name.label("student_name")
+        )
+        .join(Exam, AnswerSheet.exam_id == Exam.id)
+        .join(User, AnswerSheet.student_id == User.id)
+        .filter(Exam.assigned_teacher == current_user.id)
+        .order_by(AnswerSheet.created_at.desc())
+        .all()
+    )
+
+    return [
+        {
+            "id": item.id,
+            "file_name": item.file_name,
+            "student_name": item.student_name,
+            "exam_id": item.exam_id,
+            "exam_title": item.exam_title,
+            "subject": item.subject,
+            "ocr_status": item.ocr_status,
+            "evaluation_status": item.evaluation_status,
+            "created_at": (
+                item.created_at.isoformat()
+                if item.created_at else None
+            )
+        }
+        for item in results
+    ]
