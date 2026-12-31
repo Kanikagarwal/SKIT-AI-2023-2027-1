@@ -2,108 +2,80 @@
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
 
-export const getAllUsers = async () => {
+const getAuthHeaders = () => {
   const token = localStorage.getItem("evalai_token");
 
   if (!token) {
     throw new Error("Authentication token not found. Please log in again.");
   }
 
-  const response = await fetch(`${API_BASE_URL}/api/users/`, {
+  return {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  };
+};
+
+const fetchAPI = async (endpoint, errorMessage) => {
+  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     method: "GET",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
+    headers: getAuthHeaders(),
   });
 
+  const data = await response.json().catch(() => null);
+
   if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.detail || "Failed to fetch users");
+    throw new Error(data?.detail || errorMessage);
   }
 
-  return response.json();
+  return data;
 };
 
+// ADMIN APIs
+
+export const getAllUsers = async () => {
+  return fetchAPI("/api/users/", "Failed to fetch users");
+};
 
 export const getEvaluationStats = async () => {
-  const token = localStorage.getItem("evalai_token");
-
-  if (!token) {
-    throw new Error("Admin token not found. Please log in again.");
-  }
-
-  const response = await fetch(
-    `${API_BASE_URL}/api/answer-sheets/evaluation-stats`,
-    {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-    }
+  return fetchAPI(
+    "/api/answer-sheets/evaluation-stats",
+    "Failed to fetch evaluation statistics"
   );
-
-  const data = await response.json().catch(() => null);
-
-  if (!response.ok) {
-    throw new Error(data?.detail || "Failed to fetch evaluation statistics");
-  }
-
-  return data;
 };
 
-
 export const getAnswerSheetStats = async () => {
-  const token = localStorage.getItem("evalai_token");
-
-  if (!token) {
-    throw new Error("Admin token not found. Please log in again.");
-  }
-
-  const response = await fetch(
-    `${API_BASE_URL}/api/answer-sheets/stats`,
-    {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-    }
+  return fetchAPI(
+    "/api/answer-sheets/stats",
+    "Failed to fetch answer sheet statistics"
   );
-
-  const data = await response.json().catch(() => null);
-
-  if (!response.ok) {
-    throw new Error(data?.detail || "Failed to fetch answer sheet statistics");
-  }
-
-  return data;
 };
 
 export const getRecentActivity = async () => {
-  const token = localStorage.getItem("evalai_token");
-
-  if (!token) {
-    throw new Error("Admin token not found. Please log in again.");
-  }
-
-  const response = await fetch(
-    `${API_BASE_URL}/api/answer-sheets/recent-activity`,
-    {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-    }
+  return fetchAPI(
+    "/api/answer-sheets/recent-activity",
+    "Failed to fetch recent activity"
   );
+};
 
-  const data = await response.json().catch(() => null);
+// TEACHER DASHBOARD APIs
 
-  if (!response.ok) {
-    throw new Error(data?.detail || "Failed to fetch recent activity");
-  }
+export const getTeacherProfile = async () => {
+  return fetchAPI(
+    "/api/teacher/dashboard/profile",
+    "Failed to fetch teacher profile"
+  );
+};
 
-  return data;
+export const getTeacherDashboardStats = async () => {
+  return fetchAPI(
+    "/api/teacher/dashboard/stats",
+    "Failed to fetch teacher dashboard statistics"
+  );
+};
+
+export const getRecentTeacherEvaluations = async () => {
+  return fetchAPI(
+    "/api/teacher/dashboard/recent-evaluations",
+    "Failed to fetch recent teacher evaluations"
+  );
 };
