@@ -63,6 +63,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(exams_router)
+app.include_router(teacher_dashboard_router)
 app.include_router(answer_sheet_router)
 @app.get("/")
 def root():
