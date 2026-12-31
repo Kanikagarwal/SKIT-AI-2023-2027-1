@@ -1,23 +1,74 @@
-import { useState } from "react"
+
+import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
+import { getTeacherAnswerSheets } from "../services/api"
 
 function AnswerSheets() {
-  const [files, setFiles] = useState([])
-  const [uploaded, setUploaded] = useState(false)
+  const [sheets, setSheets] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
 
-  const handleFileChange = (e) => {
-    const selectedFiles = Array.from(e.target.files || [])
+  useEffect(() => {
+    const fetchAnswerSheets = async () => {
+      try {
+        setLoading(true)
+        setError("")
 
-    setFiles(selectedFiles)
-    setUploaded(false)
-  }
-
-  const handleUpload = () => {
-    if (files.length === 0) {
-      return
+        const data = await getTeacherAnswerSheets()
+        setSheets(Array.isArray(data) ? data : [])
+      } catch (err) {
+        setError(err.message || "Failed to load answer sheets.")
+      } finally {
+        setLoading(false)
+      }
     }
 
-    setUploaded(true)
+    fetchAnswerSheets()
+  }, [])
+
+  const totalSheets = sheets.length
+
+  const ocrCompleted = sheets.filter(
+    (sheet) => sheet.ocr_status === "COMPLETED"
+  ).length
+
+  const evaluated = sheets.filter(
+    (sheet) => sheet.evaluation_status === "COMPLETED"
+  ).length
+
+  const getStatusStyle = (status) => {
+    if (status === "COMPLETED") {
+      return "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+    }
+
+    if (status === "FAILED") {
+      return "bg-red-500/10 text-red-400 border-red-500/20"
+    }
+
+    if (status === "PROCESSING") {
+      return "bg-blue-500/10 text-blue-400 border-blue-500/20"
+    }
+
+    return "bg-amber-500/10 text-amber-400 border-amber-500/20"
+  }
+
+  const formatStatus = (status) => {
+    if (!status) return "Pending"
+
+    return status
+      .toLowerCase()
+      .replaceAll("_", " ")
+      .replace(/\b\w/g, (char) => char.toUpperCase())
+  }
+
+  const formatDate = (date) => {
+    if (!date) return "N/A"
+
+    return new Date(date).toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    })
   }
 
   return (
@@ -25,14 +76,13 @@ function AnswerSheets() {
 
       {/* Header */}
       <header className="h-14 bg-[#0B1220] border-b border-white/10 flex items-center justify-between px-7">
-
         <div>
           <h1 className="text-lg font-bold text-white">
             Answer Sheets
           </h1>
 
           <p className="text-[11px] text-slate-400">
-            Upload and manage student answer sheets
+            View and manage student answer sheets
           </p>
         </div>
 
@@ -42,208 +92,147 @@ function AnswerSheets() {
         >
           ← Back to Evaluations
         </Link>
-
       </header>
 
       {/* Main Content */}
       <main className="p-7">
-
-        <div className="max-w-4xl mx-auto">
+        <div className="max-w-6xl mx-auto">
 
           {/* Page Intro */}
           <div className="mb-6">
-
             <h2 className="text-xl font-bold text-white">
-              Upload Answer Sheets
+              Student Answer Sheets
             </h2>
 
             <p className="text-sm text-slate-400 mt-1">
-              Upload handwritten answer sheets for AI-powered evaluation.
+              View answer sheets submitted for your assigned examinations.
             </p>
-
           </div>
 
           {/* Stats */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
 
-            {/* Selected Files */}
             <div className="bg-[#111B2D] border border-white/10 rounded-xl p-4">
               <p className="text-xs text-slate-400">
-                Selected Files
+                Total Answer Sheets
               </p>
 
               <p className="text-2xl font-bold text-white mt-2">
-                {files.length}
+                {totalSheets}
               </p>
             </div>
 
-            {/* Processing */}
             <div className="bg-[#111B2D] border border-white/10 rounded-xl p-4">
               <p className="text-xs text-slate-400">
-                Processing
+                OCR Completed
               </p>
 
-              <p className="text-2xl font-bold text-white mt-2">
-                {uploaded ? files.length : 0}
+              <p className="text-2xl font-bold text-blue-400 mt-2">
+                {ocrCompleted}
               </p>
             </div>
 
-            {/* Evaluated */}
             <div className="bg-[#111B2D] border border-white/10 rounded-xl p-4">
               <p className="text-xs text-slate-400">
                 Evaluated
               </p>
 
-              <p className="text-2xl font-bold text-white mt-2">
-                0
+              <p className="text-2xl font-bold text-emerald-400 mt-2">
+                {evaluated}
               </p>
             </div>
 
           </div>
 
-          {/* Upload Card */}
-          <div className="bg-[#111B2D] border border-white/10 rounded-2xl shadow-lg shadow-black/10 p-6">
+          {/* Answer Sheets Table */}
+          <div className="bg-[#111B2D] border border-white/10 rounded-2xl shadow-lg shadow-black/10 overflow-hidden">
 
-            {/* Upload Area */}
-            <div className="border-2 border-dashed border-white/15 rounded-xl p-10 text-center hover:border-blue-500/50 hover:bg-blue-500/[0.02] transition">
-
-              <div className="w-12 h-12 mx-auto rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 text-xl font-bold">
-                ↑
-              </div>
-
-              <h3 className="text-sm font-bold text-slate-200 mt-4">
-                Upload student answer sheets
+            <div className="p-5 border-b border-white/10">
+              <h3 className="text-sm font-bold text-slate-200">
+                Submitted Answer Sheets
               </h3>
 
               <p className="text-xs text-slate-400 mt-1">
-                Select one or multiple PDF or image files
+                Answer sheets from students in your assigned exams.
               </p>
-
-              <label className="inline-block mt-5">
-
-                <span
-                  style={{ backgroundColor: "#3B82F6" }}
-                  onMouseEnter={(e) =>
-                    (e.currentTarget.style.backgroundColor = "#2563EB")
-                  }
-                  onMouseLeave={(e) =>
-                    (e.currentTarget.style.backgroundColor = "#3B82F6")
-                  }
-                  className="inline-block cursor-pointer text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition"
-                >
-                  Choose Files
-                </span>
-
-                <input
-                  type="file"
-                  multiple
-                  accept=".pdf,.jpg,.jpeg,.png"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-
-              </label>
-
-              <p className="text-[10px] text-slate-500 mt-4">
-                Supported formats: PDF, JPG, JPEG, PNG
-              </p>
-
             </div>
 
-            {/* Selected Files */}
-            {files.length > 0 && (
-              <div className="mt-6">
+            {loading ? (
+              <div className="p-10 text-center text-sm text-slate-400">
+                Loading answer sheets...
+              </div>
+            ) : error ? (
+              <div className="p-8 text-center">
+                <p className="text-sm text-red-400">{error}</p>
+              </div>
+            ) : sheets.length === 0 ? (
+              <div className="p-10 text-center">
+                <p className="text-sm font-semibold text-slate-300">
+                  No answer sheets found
+                </p>
 
-                <div className="flex items-center justify-between mb-3">
+                <p className="text-xs text-slate-500 mt-2">
+                  Student submissions will appear here once they are uploaded.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
 
-                  <h3 className="text-sm font-bold text-slate-200">
-                    Selected Answer Sheets
-                  </h3>
+                  <thead className="bg-[#0B1220]">
+                    <tr className="text-[11px] text-slate-400">
+                      <th className="px-5 py-4 font-semibold">Student</th>
+                      <th className="px-5 py-4 font-semibold">Exam</th>
+                      <th className="px-5 py-4 font-semibold">Subject</th>
+                      <th className="px-5 py-4 font-semibold">File</th>
+                      <th className="px-5 py-4 font-semibold">Upload Date</th>
+                      <th className="px-5 py-4 font-semibold">OCR Status</th>
+                      <th className="px-5 py-4 font-semibold">Evaluation</th>
+                    </tr>
+                  </thead>
 
-                  <span className="text-xs text-slate-500">
-                    {files.length} file{files.length !== 1 ? "s" : ""}
-                  </span>
-
-                </div>
-
-                <div className="space-y-2">
-
-                  {files.map((file, index) => (
-                    <div
-                      key={`${file.name}-${index}`}
-                      className="flex items-center justify-between bg-[#0B1220] border border-white/10 rounded-lg px-4 py-3 hover:bg-[#16243A] transition"
-                    >
-
-                      <div className="flex items-center gap-3">
-
-                        <div className="w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/15 flex items-center justify-center text-[9px] font-bold text-blue-400">
-                          {file.type.includes("pdf") ? "PDF" : "IMG"}
-                        </div>
-
-                        <div>
-                          <p className="text-xs font-semibold text-slate-200">
-                            {file.name}
-                          </p>
-
-                          <p className="text-[10px] text-slate-500 mt-0.5">
-                            {(file.size / 1024 / 1024).toFixed(2)} MB
-                          </p>
-                        </div>
-
-                      </div>
-
-                      <span
-                        className={`text-[10px] font-semibold px-2.5 py-1 rounded-md ${
-                          uploaded
-                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                            : "bg-white/5 text-slate-400 border border-white/10"
-                        }`}
+                  <tbody className="divide-y divide-white/5">
+                    {sheets.map((sheet) => (
+                      <tr
+                        key={sheet.id}
+                        className="text-xs text-slate-300 hover:bg-[#16243A] transition"
                       >
-                        {uploaded ? "Uploaded" : "Ready"}
-                      </span>
+                        <td className="px-5 py-4 font-semibold text-slate-200">
+                          {sheet.student_name || "Unknown"}
+                        </td>
 
-                    </div>
-                  ))}
+                        <td className="px-5 py-4">
+                          {sheet.exam_title || "N/A"}
+                        </td>
 
-                </div>
+                        <td className="px-5 py-4">
+                          {sheet.subject || "N/A"}
+                        </td>
 
-                {/* Upload Button */}
-                {!uploaded && (
-                  <div className="flex justify-end mt-5">
+                        <td className="px-5 py-4 max-w-48 truncate">
+                          {sheet.file_name || "Unnamed file"}
+                        </td>
 
-                    <button
-                      type="button"
-                      onClick={handleUpload}
-                      style={{ backgroundColor: "#3B82F6" }}
-                      onMouseEnter={(e) =>
-                        (e.currentTarget.style.backgroundColor = "#2563EB")
-                      }
-                      onMouseLeave={(e) =>
-                        (e.currentTarget.style.backgroundColor = "#3B82F6")
-                      }
-                      className="text-white px-5 py-2.5 rounded-lg text-sm font-semibold transition hover:-translate-y-0.5 shadow-lg shadow-blue-950/30"
-                    >
-                      Upload Answer Sheets
-                    </button>
+                        <td className="px-5 py-4 whitespace-nowrap">
+                          {formatDate(sheet.created_at)}
+                        </td>
 
-                  </div>
-                )}
+                        <td className="px-5 py-4">
+                          <span className={`inline-block px-2.5 py-1 rounded-md border text-[10px] font-semibold ${getStatusStyle(sheet.ocr_status)}`}>
+                            {formatStatus(sheet.ocr_status)}
+                          </span>
+                        </td>
 
-                {/* Success Message */}
-                {uploaded && (
-                  <div className="mt-5 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-4 py-3">
+                        <td className="px-5 py-4">
+                          <span className={`inline-block px-2.5 py-1 rounded-md border text-[10px] font-semibold ${getStatusStyle(sheet.evaluation_status)}`}>
+                            {formatStatus(sheet.evaluation_status)}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
 
-                    <p className="text-xs font-semibold text-emerald-400">
-                      Answer sheets uploaded successfully
-                    </p>
-
-                    <p className="text-[11px] text-emerald-500/80 mt-1">
-                      Your files are ready for the AI evaluation pipeline.
-                    </p>
-
-                  </div>
-                )}
-
+                </table>
               </div>
             )}
 
@@ -251,7 +240,6 @@ function AnswerSheets() {
 
           {/* AI Pipeline */}
           <div className="mt-5 bg-blue-500/10 border border-blue-500/20 rounded-xl px-4 py-3">
-
             <p className="text-xs font-semibold text-blue-300">
               AI Evaluation Pipeline
             </p>
@@ -259,13 +247,10 @@ function AnswerSheets() {
             <p className="text-[11px] text-blue-400/80 mt-1">
               Upload → OCR Extraction → Answer Analysis → Semantic Similarity → Rubric Scoring → Teacher Review
             </p>
-
           </div>
 
         </div>
-
       </main>
-
     </div>
   )
 }
