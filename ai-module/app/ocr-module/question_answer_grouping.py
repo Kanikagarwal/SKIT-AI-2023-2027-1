@@ -1,529 +1,1054 @@
 
 """
-EvalAI: Regex-based grouping of OCR text by answer headings.
+EvalAI - Groq-Based Question Answer Grouping
+Model: openai/gpt-oss-120b
 
-Preserves OCR text verbatim.
-Performs structural grouping only.
-No OCR correction, AI classification, or grading.
-Supports any student's answer-sheet OCR output.
+Responsibilities:
+1. Load PaddleOCR-VL output.
+2. Preserve original OCR lines.
+3. Classify lines using Groq.
+4. Identify answer headings and question numbers.
+5. Reconstruct answers using Python.
+6. Preserve unassigned and uncertain lines.
+7. Detect duplicate answer numbers.
+8. Validate that every OCR line is accounted for exactly once.
+
+No grading, OCR correction, or answer rewriting.
 """
 
-import argparse
-import json
+import os
 import re
+import json
+import argparse
+
 from pathlib import Path
+from collections import defaultdict
+
+from dotenv import load_dotenv
+from groq import Groq
 
 
 # ============================================================
-# 1. REGEX PATTERNS
+# CONFIGURATION
 # ============================================================
 
-ANSWER_RE = re.compile(
-    r"^\s*[\$#*\s]*A\s*n\s*s\s*t?\s*w\s*e\s*r\s*s?\s*"
-    r"n\s*o\s*\.?\s*[-:–—]?\s*(?:[-:–—]\s*)?"
-    r"(?P<number>\d{1,3})\s*[\$#*\s]*$",
-    re.IGNORECASE
-)
+# Load .env from the same directory as this Python file.
+MODULE_DIR = Path(__file__).resolve().parent
+load_dotenv(MODULE_DIR / ".env")
 
-SECTION_RE = re.compile(
-    r"^\s*(?:section|part)\s*[-:]?\s*[A-Z0-9IVX]+\s*[:.-]?\s*$",
-    re.IGNORECASE
-)
+MODEL_NAME = "openai/gpt-oss-120b"
 
-METADATA_RE = re.compile(
-    r"^\s*(?:roll\s*(?:no|number)|name|class|subject|date|time|"
-    r"exam(?:ination)?\s*(?:name|id)?|"
-    r"student\s*(?:name|id|role\s*no)|paper\s*(?:code|id))\s*[:.-]",
-    re.IGNORECASE
-)
+BATCH_SIZE = 30
+MAX_RETRIES = 3
 
-OBJECTIVE_RE = re.compile(
-    r"^\s*\(?\s*(?:i{1,3}|iv|v|vi|vii|viii|ix|x|\d+)"
-    r"\s*\)?\s*[).:-]?\s*"
-    r"\(?\s*[a-d]\s*\)?\s+.+$",
-    re.IGNORECASE
-)
+VALID_CATEGORIES = {
+    "answer_start",
+    "continuation",
+    "section_boundary",
+    "objective_block",
+    "metadata",
+    "unclassified"
+}
 
 
 # ============================================================
-# 2. TEXT HELPERS
+# GROQ CLIENT
 # ============================================================
 
-def clean_for_match(line):
-    """Normalize whitespace only for pattern matching."""
+def get_groq_client():
 
-    return re.sub(r"\s+", " ", str(line)).strip()
+    api_key = os.environ.get("GROQ_API_KEY")
 
-
-def answer_number(line):
-    """Return a zero-padded answer number if a heading matches."""
-
-    match = ANSWER_RE.match(clean_for_match(line))
-
-    if match:
-        return match.group("number").zfill(2)
-
-    return None
-
-
-# ============================================================
-# 3. LOAD OCR JSON
-# ============================================================
-
-def load_pages(path):
-    """Load OCR output containing page records."""
-
-    path = Path(path)
-
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"OCR input file not found: {path}"
-        )
-
-    try:
-        data = json.loads(
-            path.read_text(encoding="utf-8")
-        )
-    except json.JSONDecodeError as error:
+    if not api_key:
         raise ValueError(
-            f"Invalid OCR JSON file: {path}"
-        ) from error
+            "GROQ_API_KEY not found.\n"
+            "Create a .env file in the ocr-module directory "
+            "and add GROQ_API_KEY=your_actual_key"
+        )
 
-    if isinstance(data, dict):
+    return Groq(api_key=api_key)
 
-        for key in ("pages", "results", "ocr_output"):
 
-            if isinstance(data.get(key), list):
-                data = data[key]
-                break
+# ============================================================
+# JSON HELPERS
+# ============================================================
+
+def load_json(file_path):
+
+    file_path = Path(file_path)
+
+    if not file_path.exists():
+        raise FileNotFoundError(
+            f"File not found: {file_path}"
+        )
+
+    with open(file_path, "r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def save_json(data, file_path):
+
+    file_path = Path(file_path)
+
+    file_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    with open(file_path, "w", encoding="utf-8") as file:
+        json.dump(
+            data,
+            file,
+            ensure_ascii=False,
+            indent=4
+        )
+
+    print(f"\nSaved: {file_path}")
+
+
+# ============================================================
+# OCR INPUT HELPERS
+# ============================================================
+
+def page_text(page):
+
+    text = page.get("text", "")
+
+    return text if isinstance(text, str) else ""
+
+
+def load_pages(input_path):
+
+    data = load_json(input_path)
 
     if not isinstance(data, list):
         raise ValueError(
-            "Expected OCR JSON as a list of page records."
+            "OCR input must contain a list of page records."
         )
 
-    for index, page in enumerate(data, start=1):
+    for index, page in enumerate(data):
 
         if not isinstance(page, dict):
             raise ValueError(
-                f"Invalid page record at index {index - 1}."
-            )
-
-        if "text" not in page:
-            raise ValueError(
-                f"Page record {index} is missing the text field."
+                f"Invalid page record at index {index}."
             )
 
     return data
 
 
-def page_text(page):
-    """Extract page text without modifying its contents."""
-
-    value = page.get("text", "")
-
-    if value is None:
-        return ""
-
-    if isinstance(value, list):
-        return "\n".join(str(item) for item in value)
-
-    return str(value)
-
-
 # ============================================================
-# 4. GROUP ANSWERS
+# BUILD ORIGINAL OCR LINE RECORDS
 # ============================================================
 
-def group_answers(pages):
+def build_line_records(pages):
 
-    answers = {}
-    unassigned = []
-    metadata = []
-    boundaries = []
-    objective_blocks = []
+    records = []
 
-    current_number = None
-    current_lines = []
+    global_id = 1
 
-    total_lines = 0
+    for page_index, page in enumerate(pages):
 
-    def flush():
-        """Save the current answer while preserving original lines."""
-
-        nonlocal current_number, current_lines
-
-        if current_number is None:
-            return
-
-        key = current_number
-
-        if key not in answers:
-
-            answers[key] = {
-                "question_number": key,
-                "text": "",
-                "lines": [],
-                "pages": [],
-                "attempted": False
-            }
-
-        answers[key]["lines"].extend(current_lines)
-
-        answers[key]["text"] = "\n".join(
-            item["text"]
-            for item in answers[key]["lines"]
+        page_number = page.get(
+            "page_number",
+            page_index + 1
         )
 
-        answers[key]["pages"] = sorted({
-            item["page_number"]
-            for item in answers[key]["lines"]
-        })
+        text = page_text(page)
 
-        answers[key]["attempted"] = any(
-            item["text"].strip()
-            for item in answers[key]["lines"]
-        )
-
-        current_number = None
-        current_lines = []
-
-    # --------------------------------------------------------
-    # PROCESS PAGES IN INPUT ORDER
-    # --------------------------------------------------------
-
-    for idx, page in enumerate(pages, 1):
-
-        page_num = page.get("page_number", idx)
-
-        page_name = page.get(
-            "page_name",
-            f"page_{page_num}"
-        )
-
-        for line_idx, raw in enumerate(
-            page_text(page).splitlines(), 1
+        for line_number, raw_line in enumerate(
+            text.splitlines(),
+            start=1
         ):
 
-            total_lines += 1
-
-            # Preserve original OCR text.
-            rec = {
-                "page_number": page_num,
-                "page_name": page_name,
-                "line_number": line_idx,
-                "text": raw
-            }
-
-            norm = clean_for_match(raw)
-
-            # ------------------------------------------------
-            # ANSWER HEADING
-            # ------------------------------------------------
-
-            num = answer_number(raw)
-
-            if num:
-
-                flush()
-
-                current_number = num
-
-                current_lines = [{
-                    **rec,
-                    "line_type": "answer_start"
-                }]
-
+            # Ignore blank lines only.
+            # Preserve every nonblank OCR line exactly.
+            if not raw_line.strip():
                 continue
 
-            # ------------------------------------------------
-            # SECTION BOUNDARY
-            # ------------------------------------------------
-
-            if SECTION_RE.match(norm):
-
-                flush()
-
-                boundaries.append({
-                    **rec,
-                    "line_type": "section_boundary"
-                })
-
-                continue
-
-            # ------------------------------------------------
-            # METADATA
-            # ------------------------------------------------
-
-            if METADATA_RE.match(norm):
-
-                metadata.append({
-                    **rec,
-                    "line_type": "metadata"
-                })
-
-                continue
-
-            # ------------------------------------------------
-            # OBJECTIVE BLOCK
-            # ------------------------------------------------
-
-            # Do not interrupt an already active theory answer.
-            if current_number is None and OBJECTIVE_RE.match(norm):
-
-                objective_blocks.append({
-                    **rec,
-                    "line_type": "objective"
-                })
-
-                continue
-
-            # ------------------------------------------------
-            # ANSWER CONTINUATION
-            # ------------------------------------------------
-
-            if current_number is not None:
-
-                current_lines.append({
-                    **rec,
-                    "line_type": "continuation"
-                })
-
-                continue
-
-            # ------------------------------------------------
-            # UNASSIGNED TEXT
-            # ------------------------------------------------
-
-            if raw.strip():
-
-                unassigned.append({
-                    **rec,
-                    "line_type": "unclassified"
-                })
-
-    # Save the final active answer.
-    flush()
-
-    # ========================================================
-    # 5. GROUP UNASSIGNED LINES INTO PASSAGES
-    # ========================================================
-
-    passages = []
-    active = []
-    active_page = None
-
-    for item in unassigned:
-
-        if active and item["page_number"] != active_page:
-
-            passages.append({
-                "pages": sorted({
-                    x["page_number"] for x in active
-                }),
-                "text": "\n".join(
-                    x["text"] for x in active
-                ),
-                "lines": active
+            records.append({
+                "id": global_id,
+                "page_number": page_number,
+                "line_number": line_number,
+                "text": raw_line
             })
 
-            active = []
+            global_id += 1
 
-        active.append(item)
-        active_page = item["page_number"]
+    return records
 
-    if active:
 
-        passages.append({
-            "pages": sorted({
-                x["page_number"] for x in active
-            }),
-            "text": "\n".join(
-                x["text"] for x in active
+# ============================================================
+# GROQ CLASSIFICATION PROMPT
+# ============================================================
+
+def build_prompt(batch, all_records):
+
+    # Use the complete OCR sequence for context.
+    # This also provides context across batch boundaries.
+    record_by_id = {
+        record["id"]: record
+        for record in all_records
+    }
+
+    inputs = []
+
+    for record in batch:
+
+        current_id = record["id"]
+
+        previous_record = record_by_id.get(
+            current_id - 1
+        )
+
+        next_record = record_by_id.get(
+            current_id + 1
+        )
+
+        inputs.append({
+            "id": current_id,
+            "page": record["page_number"],
+            "line_number": record["line_number"],
+
+            "previous_line": (
+                previous_record["text"]
+                if previous_record else None
             ),
-            "lines": active
+
+            "current_line": record["text"],
+
+            "next_line": (
+                next_record["text"]
+                if next_record else None
+            )
         })
 
-    # ========================================================
-    # 6. SUMMARY
-    # ========================================================
+    return f"""
+You are an OCR question-answer grouping classifier
+for handwritten student examination answer sheets.
+
+Your task is to classify every supplied OCR line.
+
+CLASSIFY EACH LINE INTO EXACTLY ONE CATEGORY.
+
+CATEGORIES:
+
+1. answer_start
+
+A heading identifying the beginning of a student's
+answer and its question number.
+
+Examples:
+Answer no.-07
+Answer No. 8
+Answers no.-12
+Answer no. -13
+A n s w e r n o.-07
+
+2. continuation
+
+Answer body text, explanations, paragraphs,
+equations, diagrams described through OCR text,
+and continuation of an existing answer.
+
+3. section_boundary
+
+Examples:
+Section-A
+Section-B
+Part-I
+Part-II
+
+4. objective_block
+
+MCQ questions, options, objective responses,
+and clearly identifiable objective content.
+
+5. metadata
+
+Student name, roll number, subject, class,
+examination details and other metadata.
+
+6. unclassified
+
+Anything that cannot confidently be classified.
+
+IMPORTANT INSTRUCTIONS:
+
+- Use previous_line and next_line as context.
+- Handwritten headings may contain OCR spacing errors.
+- Recognize spaced-out letters when they form an answer heading.
+- A standalone number is NOT automatically an answer heading.
+- Do not confuse MCQ numbers with theory answer numbers.
+- Do not invent question numbers.
+- Question numbers must contain digits only.
+- Use null if the question number cannot be identified.
+- Do not rewrite or correct OCR text.
+- Do not summarize student answers.
+- Every input ID must appear exactly once.
+- Never create extra IDs.
+- Do not omit any input line.
+
+CONFIDENCE:
+
+high = clear classification.
+medium = likely classification with some ambiguity.
+low = uncertain classification.
+
+OUTPUT ONLY VALID JSON:
+
+{{
+    "classifications": [
+        {{
+            "id": 1,
+            "category": "answer_start",
+            "question_number": "07",
+            "confidence": "high"
+        }}
+    ]
+}}
+
+OCR INPUT:
+
+{json.dumps(inputs, ensure_ascii=False)}
+"""
+
+
+# ============================================================
+# VALIDATE GROQ RESPONSE
+# ============================================================
+
+def normalize_question_number(value):
+
+    if value is None:
+        return None
+
+    value = str(value).strip()
+
+    if not re.fullmatch(r"\d{1,3}", value):
+        return None
+
+    return value.zfill(2)
+
+
+def validate_classification(item):
+
+    if not isinstance(item, dict):
+        raise ValueError(
+            "Classification must be an object."
+        )
+
+    line_id = item.get("id")
+
+    if type(line_id) is not int:
+        raise ValueError(
+            f"Invalid classification ID: {line_id}"
+        )
+
+    category = item.get("category")
+
+    if category not in VALID_CATEGORIES:
+        raise ValueError(
+            f"Invalid classification category: {category}"
+        )
+
+    confidence = str(
+        item.get("confidence", "low")
+    ).lower()
+
+    if confidence not in {"high", "medium", "low"}:
+        confidence = "low"
+
+    question_number = None
+
+    if category == "answer_start":
+
+        question_number = normalize_question_number(
+            item.get("question_number")
+        )
+
+        if question_number is None:
+            raise ValueError(
+                "Answer heading has an invalid question number."
+            )
+
+    return {
+        "id": line_id,
+        "category": category,
+        "question_number": question_number,
+        "confidence": confidence
+    }
+
+
+# ============================================================
+# CLASSIFY ONE BATCH
+# ============================================================
+
+def classify_batch(client, batch, all_records):
+
+    if not batch:
+        return []
+
+    expected_ids = {
+        record["id"]
+        for record in batch
+    }
+
+    prompt = build_prompt(
+        batch,
+        all_records
+    )
+
+    last_error = None
+
+    for attempt in range(1, MAX_RETRIES + 1):
+
+        try:
+
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a precise OCR line "
+                        "classification system. "
+                        "Return valid JSON only."
+                    )
+                },
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+
+            if last_error is not None:
+
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Your previous response was invalid. "
+                        "Correct the problem and return all "
+                        "required classifications. Error: "
+                        f"{str(last_error)}"
+                    )
+                })
+
+            response = client.chat.completions.create(
+                model=MODEL_NAME,
+                messages=messages,
+                response_format={
+                    "type": "json_object"
+                },
+                temperature=0
+            )
+
+            content = (
+                response.choices[0].message.content
+            )
+
+            if not content:
+                raise ValueError(
+                    "Groq returned an empty response."
+                )
+
+            result = json.loads(content)
+
+            classifications = result.get(
+                "classifications"
+            )
+
+            if not isinstance(classifications, list):
+                raise ValueError(
+                    "Missing classifications list."
+                )
+
+            validated = [
+                validate_classification(item)
+                for item in classifications
+            ]
+
+            returned_ids = [
+                item["id"]
+                for item in validated
+            ]
+
+            if (
+                len(returned_ids) != len(expected_ids)
+                or set(returned_ids) != expected_ids
+                or len(set(returned_ids)) != len(returned_ids)
+            ):
+
+                raise ValueError(
+                    "Missing, extra or duplicate classification IDs."
+                )
+
+            return validated
+
+        except Exception as error:
+
+            last_error = error
+
+            print(
+                f"Batch attempt {attempt}/{MAX_RETRIES} failed: "
+                f"{error}"
+            )
+
+    raise RuntimeError(
+        f"Groq classification failed: {last_error}"
+    )
+
+
+# ============================================================
+# CLASSIFY ALL LINES
+# ============================================================
+
+def classify_all_lines(records, client):
+
+    classifications_by_id = {}
+
+    total = len(records)
+
+    for start in range(0, total, BATCH_SIZE):
+
+        batch = records[
+            start:start + BATCH_SIZE
+        ]
+
+        print(
+            f"Classifying OCR lines "
+            f"{start + 1}-{start + len(batch)} "
+            f"of {total}"
+        )
+
+        classifications = classify_batch(
+            client,
+            batch,
+            records
+        )
+
+        for classification in classifications:
+
+            classifications_by_id[
+                classification["id"]
+            ] = classification
+
+    if len(classifications_by_id) != total:
+
+        raise ValueError(
+            "Not all OCR lines were classified."
+        )
+
+    return classifications_by_id
+
+
+# ============================================================
+# LINE RECORD HELPERS
+# ============================================================
+
+def make_line_record(record, classification):
+
+    return {
+        "id": record["id"],
+        "page_number": record["page_number"],
+        "line_number": record["line_number"],
+        "text": record["text"],
+        "category": classification["category"],
+        "confidence": classification["confidence"]
+    }
+
+
+def make_passage(lines):
+
+    return {
+        "pages": sorted({
+            line["page_number"]
+            for line in lines
+        }),
+        "lines": lines,
+        "text": "\n".join(
+            line["text"]
+            for line in lines
+        )
+    }
+
+
+# ============================================================
+# RECONSTRUCT ANSWERS
+# ============================================================
+
+def reconstruct_answers(records, classifications):
+
+    answers = {}
+
+    duplicate_answers = []
+
+    objective_blocks = []
+    unassigned_passages = []
+
+    metadata_lines = []
+    section_boundaries = []
+
+    review_lines = []
+
+    current_answer = None
+    current_objective = []
+    current_unassigned = []
+
+    # --------------------------------------------------------
+    # FLUSH ANSWER
+    # --------------------------------------------------------
+
+    def flush_answer():
+
+        nonlocal current_answer
+
+        if current_answer is None:
+            return
+
+        number = current_answer["question_number"]
+
+        current_answer["text"] = "\n".join(
+            line["text"]
+            for line in current_answer["lines"]
+        )
+
+        if number in answers:
+
+            # Preserve duplicate answers separately.
+            duplicate_answers.append(
+                current_answer
+            )
+
+        else:
+
+            answers[number] = current_answer
+
+        current_answer = None
+
+    # --------------------------------------------------------
+    # FLUSH OBJECTIVE
+    # --------------------------------------------------------
+
+    def flush_objective():
+
+        nonlocal current_objective
+
+        if current_objective:
+
+            objective_blocks.append(
+                make_passage(current_objective)
+            )
+
+            current_objective = []
+
+    # --------------------------------------------------------
+    # FLUSH UNASSIGNED
+    # --------------------------------------------------------
+
+    def flush_unassigned():
+
+        nonlocal current_unassigned
+
+        if current_unassigned:
+
+            unassigned_passages.append(
+                make_passage(current_unassigned)
+            )
+
+            current_unassigned = []
+
+    # --------------------------------------------------------
+    # PROCESS LINES IN ORIGINAL ORDER
+    # --------------------------------------------------------
+
+    for record in records:
+
+        classification = classifications[
+            record["id"]
+        ]
+
+        category = classification["category"]
+
+        line = make_line_record(
+            record,
+            classification
+        )
+
+        # Keep low and medium confidence classifications
+        # available for manual inspection.
+        if classification["confidence"] != "high":
+            review_lines.append(line)
+
+        # ----------------------------------------------------
+        # ANSWER START
+        # ----------------------------------------------------
+
+        if category == "answer_start":
+
+            flush_answer()
+            flush_objective()
+            flush_unassigned()
+
+            current_answer = {
+                "question_number": (
+                    classification["question_number"]
+                ),
+                "pages": [
+                    record["page_number"]
+                ],
+                "lines": [line],
+                "text": ""
+            }
+
+            continue
+
+        # ----------------------------------------------------
+        # CONTINUATION
+        # ----------------------------------------------------
+
+        if category == "continuation":
+
+            flush_objective()
+            flush_unassigned()
+
+            if current_answer is not None:
+
+                current_answer["lines"].append(line)
+
+                if (
+                    record["page_number"]
+                    not in current_answer["pages"]
+                ):
+
+                    current_answer["pages"].append(
+                        record["page_number"]
+                    )
+
+            else:
+
+                current_unassigned.append(line)
+
+            continue
+
+        # ----------------------------------------------------
+        # SECTION BOUNDARY
+        # ----------------------------------------------------
+
+        if category == "section_boundary":
+
+            flush_answer()
+            flush_objective()
+            flush_unassigned()
+
+            section_boundaries.append(line)
+
+            continue
+
+        # ----------------------------------------------------
+        # OBJECTIVE BLOCK
+        # ----------------------------------------------------
+
+        if category == "objective_block":
+
+            flush_answer()
+            flush_unassigned()
+
+            current_objective.append(line)
+
+            continue
+
+        # ----------------------------------------------------
+        # METADATA
+        # ----------------------------------------------------
+
+        if category == "metadata":
+
+            flush_answer()
+            flush_objective()
+            flush_unassigned()
+
+            metadata_lines.append(line)
+
+            continue
+
+        # ----------------------------------------------------
+        # UNCLASSIFIED
+        # ----------------------------------------------------
+
+        if category == "unclassified":
+
+            flush_objective()
+            flush_unassigned()
+
+            # Preserve the current answer. An uncertain line
+            # should not automatically terminate an answer.
+            current_unassigned.append(line)
+
+            continue
+
+    # --------------------------------------------------------
+    # FLUSH REMAINING DATA
+    # --------------------------------------------------------
+
+    flush_answer()
+    flush_objective()
+    flush_unassigned()
+
+    return {
+        "answers": answers,
+        "duplicate_answers": duplicate_answers,
+        "objective_blocks": objective_blocks,
+        "unassigned_passages": unassigned_passages,
+        "metadata_lines": metadata_lines,
+        "section_boundaries": section_boundaries,
+        "review_lines": review_lines
+    }
+
+
+# ============================================================
+# LINE COVERAGE VALIDATION
+# ============================================================
+
+def validate_line_coverage(records, grouped):
+
+    expected_ids = {
+        record["id"]
+        for record in records
+    }
+
+    assigned_ids = []
+
+    # Main answers
+    for answer in grouped["answers"].values():
+
+        assigned_ids.extend(
+            line["id"]
+            for line in answer["lines"]
+        )
+
+    # Duplicate answers
+    for answer in grouped["duplicate_answers"]:
+
+        assigned_ids.extend(
+            line["id"]
+            for line in answer["lines"]
+        )
+
+    # Objective and unassigned passages
+    for collection_name in [
+        "objective_blocks",
+        "unassigned_passages"
+    ]:
+
+        for passage in grouped[collection_name]:
+
+            assigned_ids.extend(
+                line["id"]
+                for line in passage["lines"]
+            )
+
+    # Metadata and section boundaries
+    assigned_ids.extend(
+        line["id"]
+        for line in grouped["metadata_lines"]
+    )
+
+    assigned_ids.extend(
+        line["id"]
+        for line in grouped["section_boundaries"]
+    )
+
+    # Check duplicate assignment.
+    if len(assigned_ids) != len(set(assigned_ids)):
+
+        raise ValueError(
+            "An OCR line has been assigned more than once."
+        )
+
+    # Check missing or extra lines.
+    if set(assigned_ids) != expected_ids:
+
+        missing = expected_ids - set(assigned_ids)
+        extra = set(assigned_ids) - expected_ids
+
+        raise ValueError(
+            f"OCR line coverage failure.\n"
+            f"Missing IDs: {sorted(missing)}\n"
+            f"Extra IDs: {sorted(extra)}"
+        )
+
+    return {
+        "total_original_lines": len(expected_ids),
+        "total_assigned_lines": len(assigned_ids),
+        "coverage": "100%"
+    }
+
+
+# ============================================================
+# MAIN GROUPING FUNCTION
+# ============================================================
+
+def group_answers(pages, client=None):
+
+    if client is None:
+        client = get_groq_client()
+
+    records = build_line_records(pages)
+
+    print("\n========== GROQ ANSWER GROUPING ==========")
+    print("Pages:", len(pages))
+    print("OCR lines:", len(records))
+    print("Model:", MODEL_NAME)
+
+    if not records:
+
+        raise ValueError(
+            "No nonblank OCR lines found in the input."
+        )
+
+    classifications = classify_all_lines(
+        records,
+        client
+    )
+
+    grouped = reconstruct_answers(
+        records,
+        classifications
+    )
+
+    coverage = validate_line_coverage(
+        records,
+        grouped
+    )
+
+    category_counts = defaultdict(int)
+
+    for classification in classifications.values():
+
+        category_counts[
+            classification["category"]
+        ] += 1
 
     summary = {
         "pages_processed": len(pages),
-        "answers_found": len(answers),
-        "objective_lines": len(objective_blocks),
-        "unassigned_nonblank_lines": len(unassigned),
-        "metadata_lines": len(metadata),
-        "section_boundaries": len(boundaries),
-        "ocr_lines_processed": total_lines,
+        "ocr_lines_processed": len(records),
+
+        "answers_found": len(
+            grouped["answers"]
+        ),
+
+        "duplicate_answers": len(
+            grouped["duplicate_answers"]
+        ),
+
+        "objective_blocks": len(
+            grouped["objective_blocks"]
+        ),
+
+        "unassigned_passages": len(
+            grouped["unassigned_passages"]
+        ),
+
+        "metadata_lines": len(
+            grouped["metadata_lines"]
+        ),
+
+        "section_boundaries": len(
+            grouped["section_boundaries"]
+        ),
+
+        "review_lines": len(
+            grouped["review_lines"]
+        ),
+
+        "classification_counts": dict(
+            category_counts
+        ),
+
+        "line_coverage": coverage,
+
+        "model": MODEL_NAME,
+
         "note": (
-            "OCR text is preserved verbatim; "
-            "regex grouping only, no grading or correction."
+            "Groq classifies OCR lines. "
+            "Python reconstructs answers using original OCR text. "
+            "No OCR correction or answer rewriting is performed."
         )
     }
 
     return {
-        "answers": answers,
-        "objective_blocks": objective_blocks,
-        "unassigned_passages": passages,
-        "metadata_lines": metadata,
-        "section_boundaries": boundaries,
+        **grouped,
+
+        "classifications": {
+            str(line_id): classification
+            for line_id, classification
+            in classifications.items()
+        },
+
         "summary": summary
     }
 
 
 # ============================================================
-# 7. SAVE GROUPED OUTPUT
+# SAVE GROUPED OUTPUT
 # ============================================================
 
 def save_grouped_answers(result, output_path):
 
-    output_path = Path(output_path)
-
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    temporary_path = output_path.with_suffix(
-        output_path.suffix + ".tmp"
-    )
-
-    temporary_path.write_text(
-        json.dumps(
-            result,
-            ensure_ascii=False,
-            indent=2
-        ),
-        encoding="utf-8"
-    )
-
-    temporary_path.replace(output_path)
-
-    return output_path
-
-
-# ============================================================
-# 8. MAIN PIPELINE FUNCTION
-# ============================================================
-
-def run_grouping(
-    input_path,
-    output_path=None
-):
-    """
-    Group OCR output for one student's answer sheet.
-
-    Parameters
-    ----------
-    input_path : str or Path
-        Path to final_ocr_output.json.
-
-    output_path : str or Path, optional
-        Destination for grouped_answers.json.
-        Defaults to the input file's parent directory.
-
-    Returns
-    -------
-    dict
-        Grouped answer data and summary.
-    """
-
-    input_path = Path(input_path)
-
-    if output_path is None:
-
-        output_path = (
-            input_path.parent / "grouped_answers.json"
-        )
-
-    output_path = Path(output_path)
-
-    print("=" * 55)
-    print("EVALAI QUESTION-ANSWER GROUPING")
-    print("=" * 55)
-
-    print("Input:", input_path)
-    print("Output:", output_path)
-
-    # Load page-wise OCR output.
-    pages = load_pages(input_path)
-
-    print(f"\nPages loaded: {len(pages)}")
-
-    # Group answers using regex.
-    result = group_answers(pages)
-
-    # Save grouped JSON.
-    save_grouped_answers(
+    save_json(
         result,
         output_path
     )
 
-    # --------------------------------------------------------
-    # PRINT SUMMARY
-    # --------------------------------------------------------
+
+# ============================================================
+# PIPELINE ENTRY POINT
+# ============================================================
+
+def run_grouping(
+    input_path,
+    output_path=None,
+    client=None
+):
+
+    pages = load_pages(input_path)
+
+    result = group_answers(
+        pages,
+        client=client
+    )
+
+    if output_path is None:
+
+        output_path = (
+            Path(input_path).parent
+            / "grouped_answers.json"
+        )
+
+    save_grouped_answers(
+        result,
+        output_path
+    )
 
     print("\n========== GROUPING SUMMARY ==========")
 
     print(
         json.dumps(
             result["summary"],
-            ensure_ascii=False,
-            indent=4
+            indent=4,
+            ensure_ascii=False
         )
     )
-
-    print("\n========== ANSWERS FOUND ==========")
-
-    for number, answer in sorted(
-        result["answers"].items(),
-        key=lambda item: int(item[0])
-    ):
-
-        print(
-            f"Answer {number}: "
-            f"{len(answer['lines'])} lines | "
-            f"Pages: {answer['pages']} | "
-            f"Attempted: {answer['attempted']}"
-        )
-
-    print("\n========== OBJECTIVE BLOCK ==========")
-
-    print(
-        "Objective lines:",
-        len(result["objective_blocks"])
-    )
-
-    print("\n========== UNASSIGNED PASSAGES ==========")
-
-    for passage in result["unassigned_passages"]:
-
-        print("\nPages:", passage["pages"])
-
-        for item in passage["lines"]:
-
-            print(
-                f"Page {item['page_number']}, "
-                f"Line {item['line_number']}: "
-                f"{item['text']}"
-            )
-
-    print("\nSaved:", output_path)
 
     return result
 
 
 # ============================================================
-# 9. STANDALONE COLAB / COMMAND-LINE EXECUTION
+# COMMAND LINE
 # ============================================================
 
 def main():
 
     parser = argparse.ArgumentParser(
-        description=(
-            "Group OCR text into answers using regex."
-        )
+        description="Groq-based EvalAI answer grouping"
     )
 
     parser.add_argument(
@@ -535,7 +1060,7 @@ def main():
     parser.add_argument(
         "--output",
         default=None,
-        help="Path to save grouped_answers.json"
+        help="Path for grouped_answers.json"
     )
 
     args = parser.parse_args()
