@@ -1,57 +1,37 @@
-import { useState } from "react"
+
+import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
+import { getRecentTeacherEvaluations } from "../services/api"
 
 function Evaluations() {
-  const defaultEvaluations = [
-    {
-      title: "Data Structures - Mid Term",
-      subject: "Data Structures",
-      students: 42,
-      status: "Completed",
-      score: "78%",
-      date: "Sep 10, 2026",
-    },
-    {
-      title: "Operating Systems - Unit Test",
-      subject: "Operating Systems",
-      students: 36,
-      status: "In Review",
-      score: "72%",
-      date: "Sep 9, 2026",
-    },
-    {
-      title: "Computer Networks - Assignment",
-      subject: "Computer Networks",
-      students: 28,
-      status: "Completed",
-      score: "81%",
-      date: "Sep 7, 2026",
-    },
-    {
-      title: "DBMS - Internal Assessment",
-      subject: "Database Management",
-      students: 31,
-      status: "Pending",
-      score: "—",
-      date: "Sep 5, 2026",
-    },
-  ]
-
-  const savedEvaluations =
-    JSON.parse(localStorage.getItem("evaluations")) || []
-
-  const [evaluations] = useState([
-    ...savedEvaluations,
-    ...defaultEvaluations,
-  ])
-
+  const [evaluations, setEvaluations] = useState([])
   const [searchTerm, setSearchTerm] = useState("")
   const [statusFilter, setStatusFilter] = useState("All status")
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    const fetchEvaluations = async () => {
+      try {
+        setLoading(true)
+        setError("")
+
+        const data = await getRecentTeacherEvaluations()
+        setEvaluations(Array.isArray(data) ? data : [])
+      } catch (err) {
+        setError(err.message || "Failed to load evaluations.")
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    fetchEvaluations()
+  }, [])
 
   const filteredEvaluations = evaluations.filter((evaluation) => {
     const matchesSearch =
-      evaluation.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      evaluation.subject.toLowerCase().includes(searchTerm.toLowerCase())
+      evaluation.title?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      evaluation.subject?.toLowerCase().includes(searchTerm.toLowerCase())
 
     const matchesStatus =
       statusFilter === "All status" ||
@@ -103,13 +83,7 @@ function Evaluations() {
         <Link
           to="/new-evaluation"
           style={{ backgroundColor: "#3B82F6" }}
-          onMouseEnter={(e) =>
-            (e.currentTarget.style.backgroundColor = "#2563EB")
-          }
-          onMouseLeave={(e) =>
-            (e.currentTarget.style.backgroundColor = "#3B82F6")
-          }
-          className="inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-white shadow-lg shadow-blue-950/40 transition hover:-translate-y-0.5"
+          className="inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-white shadow-lg shadow-blue-950/40 transition hover:-translate-y-0.5 hover:bg-blue-600"
         >
           <span className="text-lg">+</span>
           New Evaluation
@@ -175,15 +149,9 @@ function Evaluations() {
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
 
           <div className="rounded-2xl border border-white/10 bg-[#111B2D] p-5 transition hover:border-blue-400/30">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-medium text-slate-400">
-                Total Evaluations
-              </p>
-
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-400/10 text-xl text-blue-300">
-                ▤
-              </span>
-            </div>
+            <p className="text-sm font-medium text-slate-400">
+              Total Evaluations
+            </p>
 
             <h3 className="mt-4 text-3xl font-bold text-white">
               {evaluations.length}
@@ -195,15 +163,9 @@ function Evaluations() {
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-[#111B2D] p-5 transition hover:border-emerald-400/30">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-medium text-slate-400">
-                Completed
-              </p>
-
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-400/10 text-xl text-emerald-300">
-                ✓
-              </span>
-            </div>
+            <p className="text-sm font-medium text-slate-400">
+              Completed
+            </p>
 
             <h3 className="mt-4 text-3xl font-bold text-white">
               {completedCount}
@@ -215,15 +177,9 @@ function Evaluations() {
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-[#111B2D] p-5 transition hover:border-amber-400/30">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-medium text-slate-400">
-                Pending Review
-              </p>
-
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/10 text-xl text-amber-300">
-                ◷
-              </span>
-            </div>
+            <p className="text-sm font-medium text-slate-400">
+              Pending Review
+            </p>
 
             <h3 className="mt-4 text-3xl font-bold text-white">
               {pendingCount}
@@ -264,41 +220,33 @@ function Evaluations() {
 
               <thead className="bg-white/[0.03]">
                 <tr className="text-[11px] uppercase tracking-wider text-slate-400">
-
-                  <th className="px-6 py-4 font-semibold">
-                    Examination
-                  </th>
-
-                  <th className="px-6 py-4 font-semibold">
-                    Students
-                  </th>
-
-                  <th className="px-6 py-4 font-semibold">
-                    Status
-                  </th>
-
-                  <th className="px-6 py-4 font-semibold">
-                    Avg. Score
-                  </th>
-
-                  <th className="px-6 py-4 font-semibold">
-                    Date
-                  </th>
-
-                  <th className="px-6 py-4 font-semibold">
-                    Action
-                  </th>
-
+                  <th className="px-6 py-4 font-semibold">Examination</th>
+                  <th className="px-6 py-4 font-semibold">Students</th>
+                  <th className="px-6 py-4 font-semibold">Status</th>
+                  <th className="px-6 py-4 font-semibold">Avg. Score</th>
+                  <th className="px-6 py-4 font-semibold">Date</th>
+                  <th className="px-6 py-4 font-semibold">Action</th>
                 </tr>
               </thead>
 
               <tbody>
 
-                {filteredEvaluations.length > 0 ? (
-                  filteredEvaluations.map((evaluation, index) => (
-
+                {loading ? (
+                  <tr>
+                    <td colSpan="6" className="px-6 py-14 text-center text-sm text-slate-400">
+                      Loading evaluations...
+                    </td>
+                  </tr>
+                ) : error ? (
+                  <tr>
+                    <td colSpan="6" className="px-6 py-14 text-center text-sm text-red-400">
+                      {error}
+                    </td>
+                  </tr>
+                ) : filteredEvaluations.length > 0 ? (
+                  filteredEvaluations.map((evaluation) => (
                     <tr
-                      key={`${evaluation.title}-${index}`}
+                      key={evaluation.exam_id}
                       className="border-t border-white/5 transition hover:bg-white/[0.03]"
                     >
 
@@ -327,26 +275,25 @@ function Evaluations() {
                       </td>
 
                       <td className="px-6 py-5 text-sm font-bold text-white">
-                        {evaluation.score}
+                        —
                       </td>
 
                       <td className="px-6 py-5 text-sm text-slate-400">
-                        {evaluation.date}
+                        {evaluation.date || "N/A"}
                       </td>
 
                       <td className="px-6 py-5">
-                        <button
-                          type="button"
+                        <Link
+                          to="/answer-sheets"
                           className="text-xs font-semibold text-blue-400 transition hover:text-blue-300"
                         >
                           View →
-                        </button>
+                        </Link>
                       </td>
 
                     </tr>
                   ))
                 ) : (
-
                   <tr>
                     <td colSpan="6" className="px-6 py-14 text-center">
 
@@ -364,7 +311,6 @@ function Evaluations() {
 
                     </td>
                   </tr>
-
                 )}
 
               </tbody>
