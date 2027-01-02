@@ -48,6 +48,29 @@ def verify_ocr_api_key(
     return True
 
 
+# Ensure teachers can access only their assigned exams
+def verify_teacher_assignment(
+    answer_sheet: AnswerSheet,
+    current_user: User,
+    db: Session
+):
+    if current_user.role == UserRole.TEACHER:
+        assigned_exam = (
+            db.query(Exam)
+            .filter(
+                Exam.id == answer_sheet.exam_id,
+                Exam.assigned_teacher == current_user.id
+            )
+            .first()
+        )
+
+        if assigned_exam is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This answer sheet is not assigned to you"
+            )
+
+
 # Receive and store OCR results
 @router.post(
     "/ocr-result",
@@ -129,6 +152,13 @@ def get_evaluation_input(
             detail="Answer sheet not found"
         )
 
+    # Verify teacher assignment
+    verify_teacher_assignment(
+        answer_sheet,
+        current_user,
+        db
+    )
+
     # Ensure OCR processing is complete
     if answer_sheet.ocr_status != "COMPLETED":
         raise HTTPException(
@@ -175,6 +205,13 @@ def save_evaluation_result(
             detail="Answer sheet not found"
         )
 
+    # Verify teacher assignment
+    verify_teacher_assignment(
+        answer_sheet,
+        current_user,
+        db
+    )
+
     # Ensure the URL ID and request ID match
     if data.answer_sheet_id != answer_sheet_id:
         raise HTTPException(
@@ -182,11 +219,18 @@ def save_evaluation_result(
             detail="Answer sheet ID mismatch"
         )
 
-    # Ensure OCR processing is complete before evaluation
+    # Ensure OCR processing is complete
     if answer_sheet.ocr_status != "COMPLETED":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="OCR processing is not completed yet"
+        )
+
+    # Prevent duplicate evaluation submissions
+    if answer_sheet.evaluation_status == "COMPLETED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This answer sheet has already been evaluated"
         )
 
     # Validate marks before saving anything
@@ -199,12 +243,6 @@ def save_evaluation_result(
                     f"question {item.question_no}"
                 )
             )
-        # Prevent duplicate evaluation submissions
-        if answer_sheet.evaluation_status == "COMPLETED":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="This answer sheet has already been evaluated"
-    )
 
     saved_evaluations = []
 
@@ -254,6 +292,7 @@ def save_evaluation_result(
     }
 
 
+# Admin: Get total evaluation count
 @router.get("/evaluation-stats")
 def get_evaluation_stats(
     db: Session = Depends(get_db),
@@ -268,6 +307,7 @@ def get_evaluation_stats(
     }
 
 
+# Admin: Get answer sheet statistics
 @router.get("/stats")
 def get_answer_sheet_stats(
     db: Session = Depends(get_db),
@@ -305,6 +345,7 @@ def get_answer_sheet_stats(
     }
 
 
+# Admin: Get recent activity
 @router.get("/recent-activity")
 def get_recent_activity(
     db: Session = Depends(get_db),
@@ -320,12 +361,12 @@ def get_recent_activity(
     )
 
     return [
-            {
-                "id": sheet.id,
-                "file_name": sheet.file_name,
-                "ocr_status": sheet.ocr_status,
-                "evaluation_status": sheet.evaluation_status,
-                "created_at": sheet.created_at
-            }
-            for sheet in answer_sheets
-        ]
+        {
+            "id": sheet.id,
+            "file_name": sheet.file_name,
+            "ocr_status": sheet.ocr_status,
+            "evaluation_status": sheet.evaluation_status,
+            "created_at": sheet.created_at
+        }
+        for sheet in answer_sheets
+    ]
