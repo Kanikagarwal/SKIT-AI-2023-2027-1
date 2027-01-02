@@ -189,3 +189,62 @@ def get_teacher_answer_sheets(
         }
         for item in results
     ]
+
+@router.get("/recent-evaluations")
+def get_recent_teacher_evaluations(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.TEACHER))
+):
+    results = (
+        db.query(
+            Exam.id.label("exam_id"),
+            Exam.title.label("exam"),
+            Exam.subject.label("subject"),
+            func.count(
+                func.distinct(AnswerSheet.student_id)
+            ).label("total_students"),
+            func.count(AnswerSheet.id).label("total_sheets"),
+            func.max(AnswerSheet.created_at).label("last_activity"),
+            func.sum(
+                case(
+                    (AnswerSheet.evaluation_status == "COMPLETED", 1),
+                    else_=0
+                )
+            ).label("completed_sheets"),
+            func.sum(
+                case(
+                    (AnswerSheet.ocr_status == "COMPLETED", 1),
+                    else_=0
+                )
+            ).label("ocr_completed_sheets")
+        )
+        .join(AnswerSheet, AnswerSheet.exam_id == Exam.id)
+        .filter(Exam.assigned_teacher == current_user.id)
+        .group_by(Exam.id, Exam.title, Exam.subject)
+        .order_by(func.max(AnswerSheet.created_at).desc())
+        .all()
+    )
+
+    evaluations = []
+
+    for item in results:
+        if item.completed_sheets == item.total_sheets:
+            status_text = "Completed"
+        elif item.ocr_completed_sheets > 0:
+            status_text = "In Review"
+        else:
+            status_text = "Pending"
+
+        evaluations.append({
+            "exam_id": item.exam_id,
+            "title": item.exam,
+            "subject": item.subject,
+            "students": item.total_students,
+            "status": status_text,
+            "date": (
+                item.last_activity.strftime("%d %b %Y")
+                if item.last_activity else None
+            )
+        })
+
+    return evaluations
